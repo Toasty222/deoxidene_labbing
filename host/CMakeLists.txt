@@ -16,3 +16,19 @@ endfunction()
 
 add_executable(deoxidene_host main.cpp)
 deoxidene_watch_plugin(deoxidene_host deoxidene_counter "${PROJECT_SOURCE_DIR}/plugins/counter.cpp")
+
+if(DEOXIDENE_ENABLE_QUICKJS)
+    include(FetchContent)
+    FetchContent_Declare(quickjs_ng SYSTEM
+        URL https://codeload.github.com/quickjs-ng/quickjs/tar.gz/refs/tags/v0.19.0
+        URL_HASH SHA256=99e20b45dc75293abad3a795957de1a5302e16bdbc707c93550aaf20c9891baf)
+    FetchContent_MakeAvailable(quickjs_ng)
+    # CMake 3.25 lacks FetchContent's EXCLUDE_FROM_ALL argument.
+    set_property(DIRECTORY "${quickjs_ng_SOURCE_DIR}" PROPERTY EXCLUDE_FROM_ALL TRUE)
+
+    add_library(deoxidene_script STATIC script.cpp)
+    target_link_libraries(deoxidene_script PUBLIC deoxidene::deoxidene PRIVATE qjs)
+    target_include_directories(deoxidene_script PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(deoxidene_host PRIVATE deoxidene_script)
+    target_compile_definitions(deoxidene_host PRIVATE DEOX_SCRIPT="${PROJECT_SOURCE_DIR}/scripts/js/counter.js")
+endif()

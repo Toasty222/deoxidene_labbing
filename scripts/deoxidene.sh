@@ -13,6 +13,7 @@ Usage:
   deoxidene.sh build [preset]      Configure + build (default preset: release)
   deoxidene.sh run [preset] [args] Build then run the hello example
   deoxidene.sh host [--frames N]   Run the debug host and watch plugins/counter.cpp
+  deoxidene.sh host-js [--frames N] Run the host with QuickJS-NG and scripts/js/counter.js
   deoxidene.sh test [preset]       Build then run the CTest suite (default preset: debug)
   deoxidene.sh test-sanitize       Run CTest and hello under the asan-ubsan preset
   deoxidene.sh tidy                Run clang-tidy over include/
@@ -80,6 +81,7 @@ case "${1:-}" in
     build) shift; cmd_build "$@" ;;
     run) shift; cmd_run "$@" ;;
     host) shift; cmd_build debug; exec "$REPO_ROOT/build/debug/host/deoxidene_host" "$@" ;;
+    host-js) shift; cmd_build quickjs; exec "$REPO_ROOT/build/quickjs/host/deoxidene_host" "$@" ;;
     test) shift; cmd_test "$@" ;;
     test-sanitize) cmd_test_sanitize ;;
     tidy) cmd_tidy ;;

@@ -28,7 +28,7 @@ Three tools, on every OS:
 
 Install Ninja with `winget install Ninja-build.Ninja` on Windows, `brew install ninja` on macOS, or `apt install ninja-build` on Linux.
 
-Nothing else is needed. There is no package manager and no network access at configure time.
+The default build needs no package manager or network access. The optional JavaScript host also needs a C11 compiler. On first configure, its preset downloads [QuickJS-NG v0.19.0](https://github.com/quickjs-ng/quickjs/releases/tag/v0.19.0) and verifies the pinned SHA-256 digest.
 
 Verified here: GCC 15.2 on Linux. Windows (MSVC) and macOS (Apple Clang) run in CI, which has not run yet for this change.
 
@@ -52,7 +52,7 @@ cmake --build build/debug
 ctest --test-dir build/debug --output-on-failure
 ```
 
-The optional wrappers are `scripts/deoxidene.sh` on Linux and macOS and `scripts/deoxidene.ps1` on Windows. They run `new`, `build`, `run`, `host`, `test`, `test-sanitize`, `tidy`, `bench` and `pgo`.
+The optional wrappers are `scripts/deoxidene.sh` on Linux and macOS and `scripts/deoxidene.ps1` on Windows. They run `new`, `build`, `run`, `host`, `host-js`, `test`, `test-sanitize`, `tidy`, `bench` and `pgo`.
 
 ```powershell
 .\scripts\deoxidene.ps1 run
@@ -68,6 +68,18 @@ The optional wrappers are `scripts/deoxidene.sh` on Linux and macOS and `scripts
 
 This console host watches a single source file and uses the configured build tree. Keep the compiler available and use one host per build directory. Restart after changing the shared API or build settings. Only use trusted code. Native plugins run inside the host process and a crashing plugin can take it down. Set `DEOXIDENE_BUILD_HOST=OFF` to omit the host and its tests.
 
+### Share one counter between C++ and JavaScript
+
+Run `./scripts/deoxidene.sh host-js` or `.\scripts\deoxidene.ps1 host-js`. The native plugin adds 1 per frame, then [scripts/js/counter.js](scripts/js/counter.js) adds `2n` to the same total. You should see `step=3`.
+
+1. Change `2n` to `6n` and save. Look for `step=7`.
+2. Change `kStep` in [plugins/counter.cpp](plugins/counter.cpp) to `4` and save. Look for `step=10`. Both edits preserve the running total.
+3. Add `throw Error("undo")` after the JavaScript write. The host rolls back that write and keeps the previous script. Save a valid edit to recover. Press Ctrl+C to quit.
+
+The script must define a synchronous `update(total, frame)` returning `undefined`. Only `total[0]` is writable host memory. Use BigInt literals such as `2n` because the view is a `BigInt64Array`. The frame number is a BigInt passed by value. See the [script contract](docs/ARCHITECTURE.md#counter-script-contract) for limits and failure handling.
+
+To try a bounded run, use `./scripts/deoxidene.sh host-js --frames 3`. The unmodified demo finishes at `total=9`. A bounded run exits on script errors. For an offline build, point CMake's `FETCHCONTENT_SOURCE_DIR_QUICKJS_NG` cache variable at an extracted v0.19.0 source directory.
+
 ### Run the tests
 
 Run `./scripts/deoxidene.sh test` or `.\scripts\deoxidene.ps1 test` from the repository root. The default suite includes five checks.
@@ -77,6 +89,8 @@ Run `./scripts/deoxidene.sh test` or `.\scripts\deoxidene.ps1 test` from the rep
 - `frame_budget_probe` deliberately allocates once in the first measured frame. CTest expects the budget violation.
 - `hot_reload` edits a separate plugin under the build directory. It verifies state continuity across a compile error, a missing entry point, an incompatible ABI and successful swaps.
 - `host_smoke` runs the current sample plugin for three frames.
+
+Run `./scripts/deoxidene.sh test quickjs` for the optional sixth test, `script_counter`. It covers shared state, reload, rollback and execution limits. Use `test quickjs-sanitize` to instrument the interpreter and host with ASan and UBSan.
 
 To see the frame checks directly after the debug build, run these commands from the repository root.
 

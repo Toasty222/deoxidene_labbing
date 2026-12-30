@@ -10,7 +10,7 @@ This document records what deoxidene is built on, why, and what has been measure
 ## Principles
 
 1. **One core language, one toolchain story.** The core is C++23. Each supported OS needs only CMake 3.25+, Ninja and a C++23 compiler.
-2. **Predictable frames.** The frame loop does not allocate and does not wait on a garbage collector. Buffers are created at startup or on a loading step, and reused.
+2. **Predictable native work.** Prepare buffers before the measured native update. The optional scripting phase can allocate and run garbage collection on the frame thread.
 3. **Native where it matters, scripted where users extend.** Performance code is native and can be reloaded while the app runs. User-facing logic runs in an embedded interpreter.
 4. **The host owns the data, the code is replaceable.** State lives in host-owned memory. Plugins and scripts receive views and handles, never ownership.
 
@@ -19,10 +19,10 @@ This document records what deoxidene is built on, why, and what has been measure
 | Area | Decision | Status | Evidence |
 | --- | --- | --- | --- |
 | Core language | C++23 | Measured | Library and tests on Linux (GCC 15.2); Windows and macOS builds and CI pending |
-| Dependencies | `std` only, plus vendored `third_party/tl/expected.hpp` as fallback | Measured | Committed `34a7981` |
+| Core dependencies | `std` plus vendored `third_party/tl/expected.hpp` as fallback | Measured | Committed `34a7981` |
 | Toolchain for cross builds | `zig c++` (zig 0.14.1) | Measured | Hello program builds and links for Windows x86-64, macOS arm64, Linux x86-64 and aarch64; not run |
 | Hot reload | Versioned native plugin libraries, reloaded at frame boundaries | Tested on Linux | `hot_reload` and `host_smoke` in CTest |
-| Scripting | QuickJS-NG, interpreter, ES2023 | Measured on Linux | Spike below |
+| Scripting | Optional QuickJS-NG v0.19.0 | Tested on Linux | `host_smoke` and `script_counter` with the `quickjs` preset |
 | GPU compute and graphics | WebGPU through the `webgpu.h` C API, shaders in WGSL, with wgpu-native binaries | Checked | Release assets listed below; not yet integrated |
 | Parallel work | `JobSystem`: fixed worker pool, `parallel_for` with the caller taking part | Tested; speedup measured | Compute-bound kernel, 1M elements: 7.35x on 16 hardware threads, identical output |
 | Memory | `Arena` (frame-scoped bump allocation) and `Pool<T>` (persistent slots); spans across boundaries | Tested | Zero-copy buffer sharing with QuickJS measured. CTest checks the simulated frame allocation budget. |
@@ -45,6 +45,15 @@ QuickJS-NG is a maintained fork of QuickJS. It is an interpreter that implements
 - A native function call from JS costs about 23 to 27 ns over an equivalent JS loop. **Measured** on a noisy host (load average 6 to 10 on 12 cores), two runs.
 
 Lua 5.4 is smaller and a fine interpreter, but it has no typed arrays. Zero-copy buffer sharing would need a userdata layer. That is why QuickJS was chosen. Lua 5.4 was not measured.
+
+#### Counter script contract
+
+The `quickjs` preset enables `DEOXIDENE_ENABLE_QUICKJS`. Only the host and its scripting test link the interpreter. The core headers and native presets remain independent of it.
+
+- **Order and lifetime.** On each active frame the host advances the frame number, invokes the native plugin, then calls `update(total, frame)` on the same thread. The one-element `BigInt64Array` borrows exactly the eight bytes of `DeoxState::total` with no reallocator. The frame is a BigInt value. The host keeps the state at a stable address until both script engines are destroyed.
+- **Postconditions.** A successful update returns `undefined`, leaves no queued JavaScript jobs, keeps the buffer attached and leaves the total between −(2⁶²−1) and 2⁶²−1 inclusive. The bound leaves room for native increments and signed step reporting in the demo.
+- **Replacement.** Every 100 ms the host checks the script timestamp. An edit gets a fresh runtime. Only a successful first update replaces the active script. On failure the host restores the post-native total and runs the previous script once. If an active script fails later, the host restores the total and disables that script until a new edit. Script globals reset on replacement. The shared total persists.
+- **Budgets.** Each runtime has an 8 MiB heap limit. The source limit is 1 MiB. The interpreter checks cooperative deadlines of 50 ms for initialization and 10 ms per call. These checks can interrupt a runaway loop but cannot guarantee frame time. File I/O, evaluation and garbage collection can stall the host. Use trusted local scripts only.
 
 ### Tier 2: GPU compute and graphics (WebGPU)
 
@@ -97,8 +106,7 @@ The historical spike built on the frame thread. Its timings describe that protot
 - **Arena (`arena.hpp`, tested).** One block reserved at construction; `allocate<T>(n)` bumps an aligned offset and value-initializes the objects. It returns `kExhausted` instead of growing. `reset()` rewinds to the start of the same block, so the next frame reuses the memory. Requires trivially destructible `T` and alignment up to `alignof(std::max_align_t)`. Built on `std::pmr::monotonic_buffer_resource` with a null upstream, so it cannot allocate past its block.
 - **Pool (`pool.hpp`, tested).** Each successful `acquire()` pairs a preallocated slot index with a fresh 64-bit generation. Zero marks a free slot. Acquisition returns `std::nullopt` when full and terminates if the generation counter wraps. A successful `release(handle)` invalidates the handle immediately while retaining the slot's contents. Duplicate, stale and out-of-range releases return `PoolError::kInvalidHandle` without changing the free list.
 - **Pool lifetime.** Use a handle only with its originating pool. Different pools may issue identical handles. For invalid handles, `get(handle)` returns `nullptr` and `operator[]` terminates. Borrowed pointers and references expire on release. Callers must synchronize access to the pool.
-- **Views, not owners, across boundaries.** Plugins and scripts receive `std::span` views or generation-checked handles. Raw owning pointers do not cross a boundary.
-- **Zero-copy into scripts.** A pooled buffer is exposed to QuickJS as an `ArrayBuffer` (measured above). The script and the host see the same bytes.
+- **Borrowed views.** The plugin borrows a state pointer during its update. JavaScript sees a view of the total as described in the [counter script contract](#counter-script-contract). Neither tier owns the state.
 - **Staging for GPU.** Uploads go through a ring of reused staging buffers. Each frame takes the next slot. Planned.
 - **Allocation budget (tested).** After one warm-up frame, `frame_budget` checks 300 frames individually. Each uses arena scratch space, a recycled vector from the pool and a synchronous `parallel_for`. The test snapshots a process-wide atomic counter before and after each update, so worker allocations also count. Any global C++ allocation during an update fails the test. The companion probe injects one allocation to check detection. Replacement allocation functions are linked only into `deoxidene_frame_budget`. Direct `malloc` and custom allocators that bypass global `operator new` are outside the measurement.
 
@@ -125,10 +133,11 @@ host/                console host, plugin ABI and reload worker
 plugins/             editable native counter plugin
 docs/                this document and the spike sources under docs/spikes/
 scripts/             convenience wrappers around the CMake presets
+scripts/js/          optional JavaScript counter
 skill/deoxidene/     agent instructions
 ```
 
-Planned work includes a window loop, `scripts/js/` (Tier 1) and `shaders/` (Tier 2).
+Planned work includes a window loop and `shaders/` (Tier 2).
 
 ## What is verified and what is not
 
@@ -147,7 +156,7 @@ Not verified:
 - Windows (MSVC and MinGW) and macOS **builds and runs of the library and tests**. CI has not run.
 - The scripts on Windows (`scripts/deoxidene.ps1`), since no PowerShell is installed here.
 - Hot reload on Windows and macOS.
-- QuickJS-NG cross builds (only the GCC host build was measured) and its v0.18.0 release.
+- QuickJS-NG cross builds. The `quickjs` and `quickjs-sanitize` suites were run on Linux x86-64 with GCC 16.2.1.
 - wgpu-native: the release assets are listed, but nothing has been downloaded or linked.
 
 An earlier build directory kept a vcpkg toolchain in its CMake cache, although the presets no longer name one. The directories were removed and configured from scratch; the debug configure now shows no toolchain.

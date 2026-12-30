@@ -8,6 +8,9 @@
 
 #include "deoxidene/parse.hpp"
 #include "reload.hpp"
+#ifdef DEOX_SCRIPT
+#include "script.hpp"
+#endif
 
 namespace {
 
@@ -50,6 +53,10 @@ auto main(int argc, char** argv) -> int {
     std::fflush(stdout);
     deoxidene::host::Reload reload{{DEOX_SOURCE, DEOX_TARGET, DEOX_MODULE}};
     DeoxState state{};
+#ifdef DEOX_SCRIPT
+    deoxidene::host::CounterScript script{state, DEOX_SCRIPT};
+    std::printf("Watching %s after each native update\n", DEOX_SCRIPT);
+#endif
     unsigned generation = 0;
     while (!stopped.test()) {
         const auto start = std::chrono::steady_clock::now();
@@ -64,7 +71,24 @@ auto main(int argc, char** argv) -> int {
                 return 1;
             }
         }
-        if (generation && (change == Change::activated || state.frames % 60 == 0 || state.frames == limit)) {
+        bool changed = change == Change::activated;
+#ifdef DEOX_SCRIPT
+        if (generation) {
+            const auto prior = script.generation();
+            const auto result = script.tick(start);
+            if (!result) {
+                std::fprintf(stderr, "counter.js: %s\n", result.error().c_str());
+                if (limit) {
+                    return 1;
+                }
+            }
+            if (script.generation() != prior) {
+                std::printf("Activated counter.js generation %u\n", script.generation());
+                changed = true;
+            }
+        }
+#endif
+        if (generation && (changed || state.frames % 60 == 0 || state.frames == limit)) {
             std::printf("generation=%u frame=%" PRIu64 " total=%" PRId64 " step=%" PRId64 "\n",
                         generation, state.frames, state.total, state.total - previous);
             std::fflush(stdout);

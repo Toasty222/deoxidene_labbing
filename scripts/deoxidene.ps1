@@ -15,6 +15,7 @@ Usage:
   deoxidene.ps1 build [preset]      Configure + build (default preset: release)
   deoxidene.ps1 run [preset] [args] Build then run the hello example
   deoxidene.ps1 host [--frames N]   Run the debug host and watch plugins/counter.cpp
+  deoxidene.ps1 host-js [--frames N] Run the host with QuickJS-NG and scripts/js/counter.js
   deoxidene.ps1 test [preset]       Build then run the CTest suite (default preset: debug)
   deoxidene.ps1 test-sanitize       Run CTest and hello under the asan-ubsan preset
   deoxidene.ps1 tidy                Run clang-tidy over include/
@@ -110,6 +111,11 @@ switch ($Command) {
     'host'          {
         Invoke-Build -Preset 'debug'
         & (Join-Path $RepoRoot 'build/debug/host/deoxidene_host') @Rest
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
+    'host-js'       {
+        Invoke-Build -Preset 'quickjs'
+        & (Join-Path $RepoRoot 'build/quickjs/host/deoxidene_host') @Rest
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
     'test'          { Invoke-Test -Preset (Get-Preset 'debug') }

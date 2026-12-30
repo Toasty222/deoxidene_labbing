@@ -1,11 +1,18 @@
 # deoxidene
 
-Build and modify C++23 code in a deoxidene-based project with Rust-equivalent safety guarantees, using this repo's own tooling rather than raw compiler/build invocations.
+Build and modify C++23 code in a deoxidene-based project using the repository's ownership conventions, static checks, tests and build wrappers.
+
+## Semantic anchors for runtime work
+
+- **[Walking Skeleton](https://llm-coding.github.io/Semantic-Anchors/anchor/walking-skeleton/).** Keep one executable path through the tiers. With the shipped inputs, `host-js --frames 3` exercises the native plugin, JavaScript and host-owned state and ends at `total=9`.
+- **[Design by Contract](https://llm-coding.github.io/Semantic-Anchors/anchor/design-by-contract/).** State who owns each buffer, when a borrow expires and what happens on failure. For the counter, retain the host's stable storage through runtime teardown. Test that a rejected script restores the post-native total and the previous callback runs once.
+- **[Thin Vertical Slice](https://llm-coding.github.io/Semantic-Anchors/anchor/thin-vertical-slice/).** Deliver a user-observable change with its host integration, editable example, failure case and CTest coverage. Try the example in a temporary scaffold when editing files automatically.
+- **[YAGNI](https://llm-coding.github.io/Semantic-Anchors/anchor/yagni/).** Expose only the data a demonstrated feature needs. The counter needs a one-element typed array and a frame number. Defer general binding generators and additional runtimes until a concrete use case requires them.
 
 ## Invariants (non-negotiable, every emission)
 
 - **Errors are `deoxidene::Result<T, E>`, never exceptions.** Include `deoxidene/result.hpp`. Return `deoxidene::Fail<E, T>(err)` / `deoxidene::Ok<T, E>(val)`. Never `throw`. Compile with `-fno-exceptions` to make violations a compile error. `Result` is `std::expected`; the vendored `third_party/tl/expected.hpp` is used only when `<expected>` is unavailable.
-- **Standard C++23 only.** No package manager and no third-party libraries. Besides the standard library, use these in-house headers:
+- **Keep the core offline and C++23-first.** Use the vendored expected fallback where needed. Keep QuickJS-NG private to the opt-in host and its tests. Use these in-house headers:
   - `deoxidene/ownership.hpp`: `NotNull<T*>` (non-null contract at API boundaries), `Span<T>` (= `std::span<T>`), `Owner<T>` (= `T`, documentation only), `Box<T>` (unique ownership), `Rc<T>` (shared ownership).
   - `deoxidene/containers.hpp`: `SmallVec<T, N>` (no heap allocation up to N elements). Element types must be trivially copyable and default-constructible. Use `std::vector` once a collection can outgrow N.
   - `deoxidene/arena.hpp`: `Arena` (one reserved block, bump allocation, `reset()` reuses it). `allocate<T>(n)` returns `Result<std::span<T>, ArenaError>`; `T` must be trivially destructible. Frame-scoped data lives here. A span is invalid after `reset()`.
@@ -15,7 +22,8 @@ Build and modify C++23 code in a deoxidene-based project with Rust-equivalent sa
 - **Every change is verified via this repo's own scripts, never raw `cmake`/`clang++` invocations directly** (except transient standalone syntax checks during authoring, which must still be followed by the real preset build before declaring done). Use `scripts/deoxidene.ps1` on Windows (no WSL/git-bash dependency required), `scripts/deoxidene.sh` on Linux/macOS:
   - `build [preset]` — configure + build a preset (default `release`).
   - `test [preset]` — build a preset (default `debug`), then run its CTest suite from `tests/` with output on failure. Must exit 0 before a change is done.
-  - `tidy` — clang-tidy gate (C++ Core Guidelines checks, the borrow-checker-equivalent static pass). Must return zero warnings before a change is done.
+  - `tidy` — clang-tidy gate for the core headers. Must return zero project warnings before a change is done.
+  - `host-js [--frames N]` — build and run the optional native and JavaScript counter. Verify changes to scripting with `test quickjs` and `test quickjs-sanitize` in addition to the native checks.
   - `test-sanitize` — ASan + UBSan build and run. Must exit 0 on the real path before a change is done.
   - `run [preset] [args]` — build then run the example.
   - `bench` — build the `native-perf` preset (LTO, host CPU tuning, benchmarks) and run `deoxidene_bench`. Exits non-zero if the Result and raw parsers disagree.
