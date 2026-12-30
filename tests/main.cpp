@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <random>
 #include <vector>
 
 #include "deoxidene/arena.hpp"
@@ -73,16 +74,68 @@ void test_arena() {
 }
 
 void test_pool() {
-    deoxidene::Pool<int> pool{2};
+    using Pool = deoxidene::Pool<int>;
+    Pool empty{0};
+    check(!empty.acquire() && !empty.release({}) && empty.in_use() == 0, "zero-capacity pool");
+
+    Pool pool{2};
+    const Pool& view = pool;
+    check(!pool.release({}) && !pool.get({}), "default handle cannot access a free slot");
     const auto first = pool.acquire();
     const auto second = pool.acquire();
-    check(first.has_value() && second.has_value() && *first != *second, "pool hands out distinct slots");
+    check(first && second && first->index != second->index, "pool hands out distinct slots");
+    if (!first || !second) {
+        return;
+    }
     check(!pool.acquire().has_value() && pool.in_use() == 2, "pool reports exhaustion");
+    const Pool::Handle outside{pool.capacity(), first->generation};
+    check(!pool.get(outside) && !pool.release(outside), "reject out-of-range handle");
     pool[*first] = 5;
-    pool.release(*first);
+    pool[*second] = 7;
+    check(pool.release(*first).has_value(), "release live handle");
+    const auto duplicate = pool.release(*first);
+    check(!duplicate && duplicate.error() == deoxidene::PoolError::kInvalidHandle &&
+              pool.in_use() == 1 && !view.get(*first),
+          "duplicate release rejected while another slot is live");
     const auto reused = pool.acquire();
-    check(reused.has_value() && *reused == *first && pool[*reused] == 5 && pool.in_use() == 2,
-          "released slot is reused with its storage");
+    check(reused && reused->index == first->index && *reused != *first && pool[*reused] == 5,
+          "reacquiring preserves storage and changes the generation");
+    check(!pool.get(*first) && !pool.release(*first), "stale handle rejected after reuse");
+    check(reused && view.get(*reused) && pool[*second] == 7 && pool.in_use() == 2 && !pool.acquire(),
+          "invalid releases cannot return a live slot to the free list");
+}
+
+void test_pool_sequences() {
+    using Pool = deoxidene::Pool<int>;
+    Pool pool{8};
+    std::vector<Pool::Handle> live;
+    std::vector<Pool::Handle> retired;
+    std::mt19937 random{42};
+
+    for (int step = 0; step < 10'000; ++step) {
+        if (live.empty() || random() % 2 == 0) {
+            const auto handle = pool.acquire();
+            check(handle.has_value() == (live.size() < pool.capacity()), "pool exhaustion matches model");
+            if (handle) {
+                check(std::ranges::none_of(live, [&](auto other) { return other.index == handle->index; }),
+                      "live slots are unique");
+                live.push_back(*handle);
+            }
+        } else {
+            auto& handle = live[random() % live.size()];
+            check(pool.release(handle).has_value(), "live handle can be released");
+            retired.push_back(handle);
+            handle = live.back();
+            live.pop_back();
+        }
+        if (!retired.empty()) {
+            const auto stale = retired[random() % retired.size()];
+            check(!pool.get(stale) && !pool.release(stale), "retired handles stay invalid");
+        }
+        check(pool.in_use() == live.size() &&
+                  std::ranges::all_of(live, [&](auto handle) { return pool.get(handle) != nullptr; }),
+              "pool membership matches model");
+    }
 }
 
 void test_jobs() {
@@ -119,6 +172,7 @@ auto main() -> int {
     test_pointers();
     test_arena();
     test_pool();
+    test_pool_sequences();
     test_jobs();
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);

@@ -12,8 +12,9 @@ Usage:
   deoxidene.sh new <name>          Scaffold a new consumer project from this template
   deoxidene.sh build [preset]      Configure + build (default preset: release)
   deoxidene.sh run [preset] [args] Build then run the hello example
+  deoxidene.sh host [--frames N]   Run the debug host and watch plugins/counter.cpp
   deoxidene.sh test [preset]       Build then run the CTest suite (default preset: debug)
-  deoxidene.sh test-sanitize       Build + run under asan-ubsan preset
+  deoxidene.sh test-sanitize       Run CTest and hello under the asan-ubsan preset
   deoxidene.sh tidy                Run clang-tidy over include/
   deoxidene.sh bench               Build native-perf (LTO, host CPU tuning) and run the benchmark
   deoxidene.sh pgo                 Profile-guided build of native-perf, trained on the benchmark (GCC only)
@@ -23,7 +24,7 @@ EOF
 cmd_new() {
     local name="${1:?usage: deoxidene.sh new <name>}"
     mkdir -p "$name"
-    cp -r "$REPO_ROOT"/{CMakeLists.txt,CMakePresets.json,.clang-tidy,include,third_party,tests} "$name"/
+    cp -r "$REPO_ROOT"/{CMakeLists.txt,CMakePresets.json,.clang-tidy,include,third_party,tests,cmake,host,plugins,examples,scripts,bench} "$name"/
     mkdir -p "$name/src"
     echo "Scaffolded $name from deoxidene template."
 }
@@ -48,7 +49,7 @@ cmd_test() {
 }
 
 cmd_test_sanitize() {
-    cmd_build asan-ubsan
+    cmd_test asan-ubsan
     "$REPO_ROOT/build/asan-ubsan/examples/hello/deoxidene_hello"
 }
 
@@ -78,6 +79,7 @@ case "${1:-}" in
     new) shift; cmd_new "$@" ;;
     build) shift; cmd_build "$@" ;;
     run) shift; cmd_run "$@" ;;
+    host) shift; cmd_build debug; exec "$REPO_ROOT/build/debug/host/deoxidene_host" "$@" ;;
     test) shift; cmd_test "$@" ;;
     test-sanitize) cmd_test_sanitize ;;
     tidy) cmd_tidy ;;

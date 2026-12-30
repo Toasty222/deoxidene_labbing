@@ -14,8 +14,9 @@ Usage:
   deoxidene.ps1 new <name>          Scaffold a new consumer project from this template
   deoxidene.ps1 build [preset]      Configure + build (default preset: release)
   deoxidene.ps1 run [preset] [args] Build then run the hello example
+  deoxidene.ps1 host [--frames N]   Run the debug host and watch plugins/counter.cpp
   deoxidene.ps1 test [preset]       Build then run the CTest suite (default preset: debug)
-  deoxidene.ps1 test-sanitize       Build + run under asan-ubsan preset
+  deoxidene.ps1 test-sanitize       Run CTest and hello under the asan-ubsan preset
   deoxidene.ps1 tidy                Run clang-tidy over include/
   deoxidene.ps1 bench               Build native-perf (LTO, host CPU tuning) and run the benchmark
   deoxidene.ps1 pgo                 Profile-guided build of native-perf, trained on the benchmark (GCC only)
@@ -26,7 +27,8 @@ function Invoke-New {
     param([string]$Name)
     if (-not $Name) { throw "usage: deoxidene.ps1 new <name>" }
     New-Item -ItemType Directory -Force -Path $Name | Out-Null
-    foreach ($item in @('CMakeLists.txt','CMakePresets.json','.clang-tidy','include','third_party','tests')) {
+    foreach ($item in @('CMakeLists.txt','CMakePresets.json','.clang-tidy','include','third_party','tests',
+                         'cmake','host','plugins','examples','scripts','bench')) {
         Copy-Item -Recurse -Force (Join-Path $RepoRoot $item) $Name
     }
     New-Item -ItemType Directory -Force -Path (Join-Path $Name 'src') | Out-Null
@@ -56,7 +58,7 @@ function Invoke-Test {
 }
 
 function Invoke-TestSanitize {
-    Invoke-Build -Preset 'asan-ubsan'
+    Invoke-Test -Preset 'asan-ubsan'
     & (Join-Path $RepoRoot "build/asan-ubsan/examples/hello/deoxidene_hello")
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
@@ -105,6 +107,11 @@ switch ($Command) {
     'new'           { Invoke-New -Name $FirstArg }
     'build'         { Invoke-Build -Preset (Get-Preset 'release') }
     'run'           { Invoke-Run -Preset (Get-Preset 'release') -Args $RunArgs }
+    'host'          {
+        Invoke-Build -Preset 'debug'
+        & (Join-Path $RepoRoot 'build/debug/host/deoxidene_host') @Rest
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
     'test'          { Invoke-Test -Preset (Get-Preset 'debug') }
     'test-sanitize' { Invoke-TestSanitize }
     'tidy'          { Invoke-Tidy }

@@ -46,6 +46,11 @@ if(DEOXIDENE_BUILD_EXAMPLES)
     add_subdirectory(examples/hello)
 endif()
 
+option(DEOXIDENE_BUILD_HOST "Build the native hot-reload development host" ${DEOXIDENE_BUILD_EXAMPLES})
+if(DEOXIDENE_BUILD_HOST)
+    add_subdirectory(host)
+endif()
+
 option(DEOXIDENE_BUILD_TESTS "Build deoxidene tests (run with ctest)" OFF)
 if(DEOXIDENE_BUILD_TESTS)
     enable_testing()

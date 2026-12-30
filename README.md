@@ -52,12 +52,42 @@ cmake --build build/debug
 ctest --test-dir build/debug --output-on-failure
 ```
 
-Optional wrappers exist for the common steps: `scripts/deoxidene.sh` on Linux and macOS, `scripts/deoxidene.ps1` on Windows. They run `new`, `build`, `run`, `test`, `test-sanitize`, `tidy`, `bench` and `pgo`:
+The optional wrappers are `scripts/deoxidene.sh` on Linux and macOS and `scripts/deoxidene.ps1` on Windows. They run `new`, `build`, `run`, `host`, `test`, `test-sanitize`, `tidy`, `bench` and `pgo`.
 
 ```powershell
 .\scripts\deoxidene.ps1 run
 .\scripts\deoxidene.ps1 new my-project
 ```
+
+### Try native hot reload
+
+1. Run `./scripts/deoxidene.sh host` from the repository root, or `.\scripts\deoxidene.ps1 host` in a Windows developer shell.
+2. Open [plugins/counter.cpp](plugins/counter.cpp), change `kStep` from `1` to `5` and save. The terminal prints the new generation and step. The frame count and total continue from the previous plugin.
+3. Try a syntax error and save again. The compiler reports it while the previous plugin keeps running. Fix the error and save to reload.
+4. Press Ctrl+C to quit. For a short run, use `./scripts/deoxidene.sh host --frames 120`.
+
+This console host watches a single source file and uses the configured build tree. Keep the compiler available and use one host per build directory. Restart after changing the shared API or build settings. Only use trusted code. Native plugins run inside the host process and a crashing plugin can take it down. Set `DEOXIDENE_BUILD_HOST=OFF` to omit the host and its tests.
+
+### Run the tests
+
+Run `./scripts/deoxidene.sh test` or `.\scripts\deoxidene.ps1 test` from the repository root. The default suite includes five checks.
+
+- `deoxidene_tests` covers the core, including duplicate pool releases, stale handles and 10,000 generated pool operations.
+- `frame_budget` checks 300 simulated frames after warm-up. Each frame reuses arena storage and a pooled buffer and runs parallel work.
+- `frame_budget_probe` deliberately allocates once in the first measured frame. CTest expects the budget violation.
+- `hot_reload` edits a separate plugin under the build directory. It verifies state continuity across a compile error, a missing entry point, an incompatible ABI and successful swaps.
+- `host_smoke` runs the current sample plugin for three frames.
+
+To see the frame checks directly after the debug build, run these commands from the repository root.
+
+```sh
+./build/debug/tests/deoxidene_frame_budget
+./build/debug/tests/deoxidene_frame_budget --inject-allocation
+```
+
+The first command should report zero allocations. The second should report one allocation on frame 1 and exit with code 1. The counter observes global C++ allocation calls across threads in this test executable. Direct C allocations and custom allocators that bypass global `operator new` are outside its scope.
+
+On GCC and Clang, `test-sanitize` runs the full suite and the hello example under ASan and UBSan.
 
 ## Target matrix
 
@@ -85,8 +115,10 @@ The rule: standard C++23 first, one vendored header only where a toolchain lacks
 | Need | Choice | Why |
 | --- | --- | --- |
 | Per-frame scratch memory | `deoxidene::Arena`, in `arena.hpp` | One block reserved up front; `reset()` reuses it; reports exhaustion instead of growing |
-| Persistent objects that cycle | `deoxidene::Pool<T>`, in `pool.hpp` | Every slot allocated up front; acquire and release touch only a free list; slots keep their buffers |
+| Persistent objects that cycle | `deoxidene::Pool<T>`, in `pool.hpp` | Preallocated slots retain their buffers. Generation checks reject stale handles and duplicate releases. |
 | Data-parallel loops | `deoxidene::JobSystem::parallel_for`, in `jobs.hpp` | Fixed worker threads; the caller takes part; a batch allocates nothing |
+
+`Pool<T>::acquire()` now returns `std::optional<Pool<T>::Handle>`. Keep the entire handle and use it only with the pool that issued it. Use `pool.get(handle)` for a nullable borrowed pointer or `pool[handle]` when the handle is known to be live. Check the result of `pool.release(handle)` and discard any borrowed pointers and references on release.
 
 The architecture behind these, and what is still planned, is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 

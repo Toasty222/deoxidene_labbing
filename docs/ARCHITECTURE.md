@@ -21,11 +21,11 @@ This document records what deoxidene is built on, why, and what has been measure
 | Core language | C++23 | Measured | Library and tests on Linux (GCC 15.2); Windows and macOS builds and CI pending |
 | Dependencies | `std` only, plus vendored `third_party/tl/expected.hpp` as fallback | Measured | Committed `34a7981` |
 | Toolchain for cross builds | `zig c++` (zig 0.14.1) | Measured | Hello program builds and links for Windows x86-64, macOS arm64, Linux x86-64 and aarch64; not run |
-| Hot reload | Versioned native plugin libraries, reloaded at frame boundaries | Measured on Linux | Spike below |
+| Hot reload | Versioned native plugin libraries, reloaded at frame boundaries | Tested on Linux | `hot_reload` and `host_smoke` in CTest |
 | Scripting | QuickJS-NG, interpreter, ES2023 | Measured on Linux | Spike below |
 | GPU compute and graphics | WebGPU through the `webgpu.h` C API, shaders in WGSL, with wgpu-native binaries | Checked | Release assets listed below; not yet integrated |
 | Parallel work | `JobSystem`: fixed worker pool, `parallel_for` with the caller taking part | Tested; speedup measured | Compute-bound kernel, 1M elements: 7.35x on 16 hardware threads, identical output |
-| Memory | `Arena` (frame-scoped bump allocation) and `Pool<T>` (persistent slots); spans across boundaries | Tested | Zero-copy buffer sharing with QuickJS measured; allocation budget still planned |
+| Memory | `Arena` (frame-scoped bump allocation) and `Pool<T>` (persistent slots); spans across boundaries | Tested | Zero-copy buffer sharing with QuickJS measured. CTest checks the simulated frame allocation budget. |
 
 ## Execution tiers
 
@@ -69,11 +69,13 @@ Rust is present only as a prebuilt binary in this tier. It is not a build depend
 
 ## Hot reload pipeline
 
-1. **Watch.** Poll the modification time of each plugin source file about ten times a second in development. Polling is portable and cheap for a small tree.
-2. **Build.** Compile the changed plugin as a shared library, with `-shared -fPIC`, using `zig c++` or the project's C++ compiler. Only the changed plugin is rebuilt.
-3. **Load.** Load the new library under a versioned file name (`plugin.gen<N>.so` or `.dll`). Windows locks a loaded DLL, so the name must change on every reload. Unload the previous generation after the swap.
-4. **Swap at a frame boundary.** Replace the function table between frames, never inside one. A failed build keeps the old plugin running and shows the compiler output.
-5. **State stays with the host.** The host owns the state struct. Plugins receive a pointer. The struct carries an ABI version, and a version change means a migration hook or a reset.
+1. **Watch.** A dedicated `std::jthread` polls the modification time of `plugins/counter.cpp` every 100 ms while idle. It discards a candidate if another edit arrives during the build.
+2. **Build.** The worker invokes CMake for the plugin target in the current build tree. Compiler diagnostics go to the terminal. The existing `parallel_for` waits for a batch to finish, so the host uses a separate worker for compilation.
+3. **Load.** The worker copies the module to a process- and generation-specific filename and loads it with `dlopen` or `LoadLibraryW`. It validates the exported `deox_plugin_api` function, API pointer, ABI version and update callback before publishing the candidate.
+4. **Swap.** The frame thread tries to lock the exchange slot between updates. If it is busy, the active plugin continues. On success, the worker receives the retired module for unloading and file removal. A failed build or rejected module leaves the current callback in place.
+5. **Preserve state.** The console host owns `DeoxState` for the entire run. Plugins borrow it only during `update` and must finish all work before returning. Bump `kDeoxAbi` for layout or signature changes and restart the host. State migration is outside this first version.
+
+The development host assumes trusted plugins. Loading a native library may execute its initializers before the ABI check. The frame allocation test measures a separate simulation. Watching, building and loading modules may allocate on the worker.
 
 **Measured** (Linux x86-64, spike in `docs/spikes/hmr/`, zig 0.14.1, plugin compiled with `-O1`):
 
@@ -88,16 +90,17 @@ The frame count check matched the expected total (7497) in both runs, so each re
 
 Also **measured:** the system `g++` builds the same plugin in 0.07 to 0.21 s. zig is no faster for the development loop, so the development loop uses the project's own compiler. zig is the cross-target tool.
 
-**Gaps in this pipeline:** the spike builds on the frame thread, so each rebuild stalls one frame by about 150 ms. The planned fix builds on a worker thread and swaps at the next boundary. Windows loading (`LoadLibrary`) is not yet written.
+The historical spike built on the frame thread. Its timings describe that prototype. The current host moves compilation to a worker and continues updating while a new module builds.
 
 ## Memory model
 
 - **Arena (`arena.hpp`, tested).** One block reserved at construction; `allocate<T>(n)` bumps an aligned offset and value-initializes the objects. It returns `kExhausted` instead of growing. `reset()` rewinds to the start of the same block, so the next frame reuses the memory. Requires trivially destructible `T` and alignment up to `alignof(std::max_align_t)`. Built on `std::pmr::monotonic_buffer_resource` with a null upstream, so it cannot allocate past its block.
-- **Pool (`pool.hpp`, tested).** Every slot is allocated up front. `acquire()` returns an index from a free list, and `release()` returns it. A slot keeps its contents, so a reused object keeps its buffers. Releasing an index that is out of range, or releasing when every slot is already free, terminates. Stale handles are not detected yet; generation-checked handles are planned.
+- **Pool (`pool.hpp`, tested).** Each successful `acquire()` pairs a preallocated slot index with a fresh 64-bit generation. Zero marks a free slot. Acquisition returns `std::nullopt` when full and terminates if the generation counter wraps. A successful `release(handle)` invalidates the handle immediately while retaining the slot's contents. Duplicate, stale and out-of-range releases return `PoolError::kInvalidHandle` without changing the free list.
+- **Pool lifetime.** Use a handle only with its originating pool. Different pools may issue identical handles. For invalid handles, `get(handle)` returns `nullptr` and `operator[]` terminates. Borrowed pointers and references expire on release. Callers must synchronize access to the pool.
 - **Views, not owners, across boundaries.** Plugins and scripts receive `std::span` views or generation-checked handles. Raw owning pointers do not cross a boundary.
 - **Zero-copy into scripts.** A pooled buffer is exposed to QuickJS as an `ArrayBuffer` (measured above). The script and the host see the same bytes.
 - **Staging for GPU.** Uploads go through a ring of reused staging buffers. Each frame takes the next slot. Planned.
-- **Allocation budget.** Planned: a debug build counts allocations inside the frame loop and fails a test when a frame allocates. The arena and pool are the reason it can be strict.
+- **Allocation budget (tested).** After one warm-up frame, `frame_budget` checks 300 frames individually. Each uses arena scratch space, a recycled vector from the pool and a synchronous `parallel_for`. The test snapshots a process-wide atomic counter before and after each update, so worker allocations also count. Any global C++ allocation during an update fails the test. The companion probe injects one allocation to check detection. Replacement allocation functions are linked only into `deoxidene_frame_budget`. Direct `malloc` and custom allocators that bypass global `operator new` are outside the measurement.
 
 ## Parallelism
 
@@ -118,12 +121,14 @@ third_party/tl/      vendored tl::expected (CC0), fallback only
 tests/               CTest suite
 bench/               benchmarks
 examples/hello/      smallest program
+host/                console host, plugin ABI and reload worker
+plugins/             editable native counter plugin
 docs/                this document and the spike sources under docs/spikes/
 scripts/             convenience wrappers around the CMake presets
 skill/deoxidene/     agent instructions
 ```
 
-Planned, not yet present: `host/` (window loop and plugin loader), `plugins/` (Tier 0 modules), `scripts/js/` (Tier 1), `shaders/` (Tier 2).
+Planned work includes a window loop, `scripts/js/` (Tier 1) and `shaders/` (Tier 2).
 
 ## What is verified and what is not
 
@@ -135,10 +140,11 @@ Verified on Linux x86-64 (GCC 15.2):
 - The tests compile with zig 0.14.1 (libc++) for x86-64 Windows (MinGW), aarch64 macOS, and x86-64 and aarch64 Linux. Nothing was run on those targets. Zig prints notices about aarch64 feature names from its own LLVM; they are not diagnostics from this code.
 - The hello program compiles and links for the same four targets.
 
+On Linux x86-64 with GCC 16.2.1, the core tests, frame budget checks and native reload tests passed under `debug`, `release`, `asan-ubsan` and `tsan`.
+
 Not verified:
 
 - Windows (MSVC and MinGW) and macOS **builds and runs of the library and tests**. CI has not run.
-- ThreadSanitizer. The `tsan` preset builds, but the binary aborts in this sandbox because it cannot disable ASLR. Run `./scripts/deoxidene.sh test tsan` on a machine that allows it, or in CI.
 - The scripts on Windows (`scripts/deoxidene.ps1`), since no PowerShell is installed here.
 - Hot reload on Windows and macOS.
 - QuickJS-NG cross builds (only the GCC host build was measured) and its v0.18.0 release.
@@ -150,7 +156,7 @@ An earlier build directory kept a vcpkg toolchain in its CMake cache, although t
 
 - **Zig is pre-1.0.** Each release changes the standard library. Keep the zig pin in one place once it is used.
 - **Worker count can oversubscribe.** `JobSystem` takes its count from `std::thread::hardware_concurrency()`, which reported 16 here while `nproc` reported 12 usable CPUs. Under many parallel agents, each process will oversubscribe the machine. Planned: read the process's affinity where the platform exposes it, and let the caller pass a smaller count.
-- **The HMR rebuild runs on the frame thread,** so each rebuild stalls one frame by about 150 ms. A worker-thread build is planned, and the `JobSystem` is the place for it.
+- **Native reload scope.** The watcher handles a single source file. Header-only edits require a restart. Builds share the configured build tree, so use one host per build directory.
 - **Mojo on Windows.** The core does not depend on Mojo, so this is a missed option rather than a blocker. Revisit when native Windows ships.
 - **Noisy measurements.** The host had a load average of 6 to 10 during the call-overhead runs. Repeat the numbers on an idle machine before quoting them externally.
 - **MSVC behaviour** of the `SmallVec`, `NotNull`, `Arena`, `Pool` and `JobSystem` code is untested until CI runs.
