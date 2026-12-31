@@ -98,7 +98,7 @@ void test_pool() {
         return;
     }
     check(!pool.acquire().has_value() && pool.in_use() == 2, "pool reports exhaustion");
-    const Pool::Handle outside{pool.capacity(), first->generation};
+    const Pool::Handle outside{.index = pool.capacity(), .generation = first->generation};
     check(!pool.get(outside) && !pool.release(outside), "reject out-of-range handle");
     pool[*first] = 5;
     pool[*second] = 7;
@@ -120,7 +120,7 @@ void test_pool_sequences() {
     Pool pool{8};
     std::vector<Pool::Handle> live;
     std::vector<Pool::Handle> retired;
-    std::mt19937 random{42};
+    std::mt19937 random{42};  // NOLINT(bugprone-random-generator-seed) -- deterministic test sequence
 
     for (int step = 0; step < 10'000; ++step) {
         if (live.empty() || random() % 2 == 0) {
@@ -214,7 +214,7 @@ void test_jobs() {
 
 }  // namespace
 
-auto main() -> int {
+auto main() -> int {  // NOLINT(bugprone-exception-escape) -- abort on unexpected test OOM
     test_parse();
     test_small_vec();
     test_pointers();

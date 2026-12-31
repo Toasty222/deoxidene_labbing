@@ -1,0 +1,11 @@
+InheritParentConfig: true
+Checks: >
+  -cppcoreguidelines-pro-type-vararg,
+  -cppcoreguidelines-pro-bounds-*,
+  -cppcoreguidelines-owning-memory,
+  -cppcoreguidelines-no-malloc,
+  -cppcoreguidelines-avoid-magic-numbers,
+  -cppcoreguidelines-avoid-non-const-global-variables,
+  -modernize-use-std-print
+WarningsAsErrors: >
+  bugprone-use-after-move

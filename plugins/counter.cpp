@@ -9,7 +9,7 @@ void update(DeoxState* state) noexcept {
     state->total += kStep;
 }
 
-constexpr DeoxPluginApi api{kDeoxAbi, update};
+constexpr DeoxPluginApi api{.abi = kDeoxAbi, .update = update};
 
 }  // namespace
 

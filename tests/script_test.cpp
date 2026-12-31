@@ -11,7 +11,7 @@ auto main() -> int {
     namespace fs = std::filesystem;
 
     const fs::path path{"counter-fixture.js"};
-    DeoxState state{0, 9'007'199'254'740'993LL};
+    DeoxState state{.frames = 0, .total = 9'007'199'254'740'993LL};
     CounterScript script{state, path};
     auto now = CounterScript::Clock::now();
     auto stamp = fs::file_time_type::clock::now();

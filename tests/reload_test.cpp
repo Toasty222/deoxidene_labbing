@@ -47,7 +47,8 @@ auto main() -> int {
         return 1;
     }
     deoxidene::host::Runtime runtime;
-    deoxidene::host::RuntimeConfig config{{DEOX_SOURCE, DEOX_TARGET, DEOX_MODULE}};
+    deoxidene::host::RuntimeConfig config{
+        .plugin = {.source = DEOX_SOURCE, .target = DEOX_TARGET, .module = DEOX_MODULE}};
     const auto& state = runtime.state();
     const auto& times = runtime.timings();
     const auto stopped = runtime.update();
@@ -67,7 +68,8 @@ auto main() -> int {
             }
             const auto event = frame->change;
             if (event != Change::none && event != expected) {
-                std::fprintf(stderr, "Received event %d, expected %d\n", int(event), int(expected));
+                std::fprintf(stderr, "Received event %d, expected %d\n",
+                             static_cast<int>(event), static_cast<int>(expected));
                 return false;
             }
             if (event == Change::activated) {
@@ -82,7 +84,7 @@ auto main() -> int {
             }
             std::this_thread::sleep_for(2ms);
         }
-        std::fprintf(stderr, "Timed out awaiting event %d\n", int(expected));
+        std::fprintf(stderr, "Timed out awaiting event %d\n", static_cast<int>(expected));
         return false;
     };
 

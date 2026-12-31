@@ -20,7 +20,7 @@ using namespace deoxidene::host;
 constexpr std::uint32_t kWidth = 768;
 constexpr std::uint32_t kHeight = 512;
 constexpr std::uint32_t kPitch = kWidth * 4;
-constexpr std::size_t kBytes = kPitch * kHeight;
+constexpr std::size_t kBytes = static_cast<std::size_t>(kPitch) * kHeight;
 static_assert(kPitch % 256 == 0);
 
 // Opt in separately so the pixel test can run without a display server.
@@ -69,7 +69,7 @@ auto readback(Gpu& gpu, WGPUTexture image, WGPUBuffer buffer, const Verify& veri
     auto dst = WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
     dst.buffer = buffer;
     dst.layout.bytesPerRow = kPitch;
-    const WGPUExtent3D size{kWidth, kHeight, 1};
+    const WGPUExtent3D size{.width = kWidth, .height = kHeight, .depthOrArrayLayers = 1};
     wgpuCommandEncoderCopyTextureToBuffer(encoder.get(), &src, &dst, &size);
     auto commands = adopt<wgpuCommandBufferRelease>(wgpuCommandEncoderFinish(encoder.get(), nullptr));
     const auto command = commands.get();
@@ -113,7 +113,7 @@ auto capture(Pixels pixels) -> bool {
 }
 
 // The fixture lives in CTest's build directory. Never edit the user's shader.
-const std::filesystem::path fixture{"reload-fixture.wgsl"};
+constexpr std::string_view fixture{"reload-fixture.wgsl"};
 constexpr std::string_view red = R"(
     struct Scene { size: vec2f, angle: f32, srgb: f32, time: f32 }
     @group(0) @binding(0) var<uniform> scene: Scene;
@@ -137,7 +137,7 @@ auto save(std::string_view source) -> bool {
     return save_to(fixture, source);
 }
 
-const std::filesystem::path compute_fixture{"compute-fixture.wgsl"};
+constexpr std::string_view compute_fixture{"compute-fixture.wgsl"};
 constexpr std::string_view compute_v1 = R"(
     struct Scene { size: vec2f, angle: f32, srgb: f32, time: f32, delta: f32, pointer: vec2f }
     @group(0) @binding(0) var<uniform> scene: Scene;
@@ -312,7 +312,7 @@ auto main(int argc, char** argv) -> int {
     texture.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopySrc;
     texture.format = gpu.format();
     texture.dimension = WGPUTextureDimension_2D;
-    texture.size = {kWidth, kHeight, 1};
+    texture.size = {.width = kWidth, .height = kHeight, .depthOrArrayLayers = 1};
     auto image = adopt<wgpuTextureRelease>(wgpuDeviceCreateTexture(gpu.device(), &texture));
     auto staging = WGPU_BUFFER_DESCRIPTOR_INIT;
     staging.size = compute ? Gpu::kParticleBytes : kBytes;
