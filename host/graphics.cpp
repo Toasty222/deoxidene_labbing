@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <iostream>
 #include <optional>
+#include <string>
 
 #include <SDL3/SDL.h>
 
@@ -32,6 +33,7 @@ struct Graphics::Window {
     std::optional<std::int64_t> previous_total;
     float pointer_x{};
     float pointer_y{};
+    std::string last_title;
 
     auto connect() -> bool {
         width = 0;
@@ -189,6 +191,18 @@ auto Graphics::poll_close() const -> bool {
         }
     }
     return false;
+}
+
+void Graphics::set_status(unsigned native_gen, std::optional<unsigned> script_gen) {
+    std::string title = "Deoxidene  |  C++ g" + std::to_string(native_gen);
+    if (script_gen) {
+        title += " · JS g" + std::to_string(*script_gen);
+    }
+    title += " · WGSL g" + std::to_string(window_->gpu.shader_generation()) + "  |  Esc: quit";
+    if (title != window_->last_title) {
+        SDL_SetWindowTitle(window_->window.get(), title.c_str());
+        window_->last_title = std::move(title);
+    }
 }
 
 auto Graphics::present(std::int64_t total) -> Present {

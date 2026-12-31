@@ -54,7 +54,7 @@ cmake --build build/debug
 ctest --test-dir build/debug --output-on-failure
 ```
 
-The optional wrappers are `scripts/deoxidene.sh` on Linux and macOS and `scripts/deoxidene.ps1` on Windows. They run `new`, `build`, `run`, `host`, `host-js`, `host-gpu`, `host-gpu-js`, `test`, `test-sanitize`, `tidy`, `bench` and `pgo`.
+The optional wrappers are `scripts/deoxidene.sh` on Linux and macOS and `scripts/deoxidene.ps1` on Windows. They run `new`, `build`, `run`, `host`, `host-js`, `host-gpu`, `host-gpu-js`, `studio`, `test`, `test-sanitize`, `tidy`, `bench` and `pgo` (plus `install-desktop` on Linux).
 
 ```powershell
 .\scripts\deoxidene.ps1 run
@@ -95,6 +95,20 @@ Edit [the WGSL shader](shaders/triangle.wgsl) and save while the host runs to ho
 ```
 
 With the original files, expect `total=360` after 120 frames. The host reports `presented` and `skipped` separately because updates continue while minimized. `render_avg_us` measures CPU time spent submitting and presenting each frame, including waits. GPU execution time is unmeasured.
+
+### One-click live studio (Vim)
+
+```sh
+./scripts/deoxidene.sh studio
+```
+
+This builds `webgpu-js` if needed, automatically loads `build/tools/usr/{bin,lib}` when present, starts the WebGPU window with output logged to `build/studio.log`, and opens [shaders/triangle.wgsl](shaders/triangle.wgsl), [scripts/js/counter.js](scripts/js/counter.js) and [plugins/counter.cpp](plugins/counter.cpp) side-by-side in Vim (`-O`; override with `VISUAL` or `EDITOR`). The window title shows live `C++`, `JS` and `WGSL` generation numbers. Quit your editor (`:qa` in Vim) to stop the host. Pass `--no-editor` to launch only the window with logs in the terminal.
+
+On Linux, install a double-clickable desktop and application menu launcher with:
+
+```sh
+./scripts/deoxidene.sh install-desktop
+```
 
 ### Measure frame work
 

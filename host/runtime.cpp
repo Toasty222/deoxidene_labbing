@@ -83,6 +83,12 @@ auto Runtime::update() -> Result<Frame, LifecycleError> {
     const auto script_end = end;
 #ifdef DEOX_HAS_WEBGPU
     if (graphics_) {
+#ifdef DEOX_HAS_QUICKJS
+        const std::optional<unsigned> script_gen = script_ ? std::optional{script_generation_} : std::nullopt;
+#else
+        const std::optional<unsigned> script_gen = std::nullopt;
+#endif
+        graphics_->set_status(generation_, script_gen);
         switch (graphics_->present(state_.total)) {
             case Present::shown:
                 ++timings_.presented;

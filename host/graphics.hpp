@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include "deoxidene/ownership.hpp"
 
 namespace deoxidene::host {
@@ -19,6 +20,7 @@ class Graphics {
 
     [[nodiscard]] auto initialize() -> bool;
     [[nodiscard]] auto poll_close() const -> bool;
+    void set_status(unsigned native_gen, std::optional<unsigned> script_gen);
     [[nodiscard]] auto present(std::int64_t total) -> Present;
 
   private:

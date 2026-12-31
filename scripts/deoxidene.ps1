@@ -18,6 +18,7 @@ Usage:
   deoxidene.ps1 host-js [--frames N] Run the host with QuickJS-NG and scripts/js/counter.js
   deoxidene.ps1 host-gpu [--frames N] Open the WebGPU triangle window
   deoxidene.ps1 host-gpu-js [--frames N] Open the WebGPU window with QuickJS-NG
+  deoxidene.ps1 studio [--no-editor] Open the WebGPU+JS window alongside editable files in Vim
     --timings                        Print the frame timing summary on exit
     --js-budget-us N                 Script budget in microseconds (JavaScript hosts, 1..16667)
   deoxidene.ps1 test [preset]       Build then run the CTest suite (default preset: debug)
@@ -108,6 +109,49 @@ function Get-Preset {
 $FirstArg = if ($Rest -and $Rest.Length -gt 0) { $Rest[0] } else { $null }
 $RunArgs = if ($Rest -and $Rest.Length -gt 1) { $Rest[1..($Rest.Length - 1)] } else { @() }
 
+function Invoke-Studio {
+    param([string[]]$StudioArgs)
+    $OpenEditor = $true
+    $HostArgs = @()
+    foreach ($arg in $StudioArgs) {
+        if ($arg -eq '--no-editor') { $OpenEditor = $false }
+        else { $HostArgs += $arg }
+    }
+    Invoke-Build -Preset 'webgpu-js'
+    $HostExe = Join-Path $RepoRoot 'build/webgpu-js/host/deoxidene_host'
+    if (-not $OpenEditor) {
+        & $HostExe --window --timings @HostArgs
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        return
+    }
+    $Files = @(
+        (Join-Path $RepoRoot 'shaders/triangle.wgsl'),
+        (Join-Path $RepoRoot 'scripts/js/counter.js'),
+        (Join-Path $RepoRoot 'plugins/counter.cpp')
+    )
+    $LogFile = Join-Path $RepoRoot 'build/studio.log'
+    $ErrFile = Join-Path $RepoRoot 'build/studio.err.log'
+    $Proc = Start-Process -FilePath $HostExe -ArgumentList (@('--window', '--timings') + $HostArgs) `
+        -RedirectStandardOutput $LogFile -RedirectStandardError $ErrFile -PassThru
+    try {
+        $Editor = if ($env:VISUAL) { $env:VISUAL } elseif ($env:EDITOR) { $env:EDITOR }
+                  elseif (Get-Command vim -ErrorAction SilentlyContinue) { 'vim' }
+                  elseif (Get-Command gvim -ErrorAction SilentlyContinue) { 'gvim' }
+                  else { 'notepad' }
+        $EditorName = [System.IO.Path]::GetFileNameWithoutExtension($Editor).ToLowerInvariant()
+        Write-Host "Deoxidene Studio running (pid $($Proc.Id)). Logs: $LogFile"
+        if ($EditorName -in @('vim', 'nvim', 'gvim')) {
+            & $Editor -O @Files
+        } else {
+            & $Editor @Files
+        }
+    } finally {
+        if ($Proc -and -not $Proc.HasExited) {
+            Stop-Process -Id $Proc.Id -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 switch ($Command) {
     'new'           { Invoke-New -Name $FirstArg }
     'build'         { Invoke-Build -Preset (Get-Preset 'release') }
@@ -132,6 +176,7 @@ switch ($Command) {
         & (Join-Path $RepoRoot 'build/webgpu-js/host/deoxidene_host') --window @Rest
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
+    'studio'        { Invoke-Studio -StudioArgs $Rest }
     'test'          { Invoke-Test -Preset (Get-Preset 'debug') }
     'test-sanitize' { Invoke-TestSanitize }
     'tidy'          { Invoke-Tidy }
