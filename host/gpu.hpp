@@ -33,12 +33,19 @@ auto event_callback(void* data) -> Info {
             .callback = nullptr, .userdata1 = data, .userdata2 = nullptr};
 }
 
+struct SceneInput {
+    float delta{};
+    float pointer_x{};
+    float pointer_y{};
+};
+
 // Both the SDL surface and the offscreen test use this pipeline.
 class Gpu {
   public:
     using Clock = std::chrono::steady_clock;
     [[nodiscard]] auto initialize(WGPUSurface surface, std::filesystem::path shader = {}) -> bool;
-    [[nodiscard]] auto draw(WGPUTexture target, std::int64_t total, Clock::time_point now = Clock::now()) -> bool;
+    [[nodiscard]] auto draw(WGPUTexture target, std::int64_t total, Clock::time_point now = Clock::now(),
+                            SceneInput input = {}) -> bool;
     [[nodiscard]] auto shader_generation() const -> unsigned { return generation_; }
     [[nodiscard]] auto healthy() const -> bool { return !failed_.load(); }
     [[nodiscard]] auto instance() const -> WGPUInstance { return instance_.get(); }

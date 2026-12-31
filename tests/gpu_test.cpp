@@ -143,16 +143,35 @@ auto check_reload(Gpu& gpu, WGPUTexture image, WGPUBuffer buffer) -> bool {
     };
     std::string green{red};
     green.replace(green.find("1, 0, 0, 1"), 10, "0, step(0.3, scene.time), 0, 1");
+    constexpr std::string_view interactive = R"(
+        struct Scene { size: vec2f, angle: f32, srgb: f32, time: f32, delta: f32, pointer: vec2f }
+        @group(0) @binding(0) var<uniform> scene: Scene;
+        @vertex fn vertex_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+            let screen = array(vec2f(-1,-1), vec2f(3,-1), vec2f(-1,3));
+            return vec4f(screen[i % 3u], 0, 1);
+        }
+        @fragment fn fragment_main() -> @location(0) vec4f {
+            return vec4f(step(4.5, scene.delta), step(0.4, scene.pointer.x), step(scene.pointer.y, -0.4), 1);
+        }
+    )";
     auto incompatible = green;
     incompatible.replace(incompatible.find("binding(0)"), 10, "binding(1)");
     auto missing_entry = green;
     missing_entry.replace(missing_entry.find("fragment_main"), 13, "other");
     std::error_code error;
+    const auto check_interactive = [&] {
+        now += 200ms;
+        return gpu.draw(image, 0, now, SceneInput{.delta = 5.0F, .pointer_x = 0.5F, .pointer_y = -0.5F}) &&
+               gpu.healthy() && gpu.shader_generation() == 4 &&
+               readback(gpu, image, buffer, [](Pixels pixels) {
+                   return pixels[0] == 255 && pixels[1] == 255 && pixels[2] == 255;
+               });
+    };
     return frame(1, 0) && save(green) && frame(2, 1) && frame(2, 1) &&
            save("invalid WGSL") && frame(2, 1) && save(incompatible) && frame(2, 1) &&
            save(missing_entry) && frame(2, 1) && save("") && frame(2, 1) &&
            std::filesystem::remove(fixture, error) && frame(2, 1) &&
-           save(red) && frame(3, 0);
+           save(red) && frame(3, 0) && save(interactive) && check_interactive();
 }
 }  // namespace
 

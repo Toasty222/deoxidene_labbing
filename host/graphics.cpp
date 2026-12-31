@@ -1,6 +1,8 @@
 #include "graphics.hpp"
 
+#include <algorithm>
 #include <iostream>
+#include <optional>
 
 #include <SDL3/SDL.h>
 
@@ -27,6 +29,9 @@ struct Graphics::Window {
     Handle<WGPUSurface, wgpuSurfaceRelease> surface;
     int width{};
     int height{};
+    std::optional<std::int64_t> previous_total;
+    float pointer_x{};
+    float pointer_y{};
 
     auto connect() -> bool {
         width = 0;
@@ -109,7 +114,14 @@ struct Graphics::Window {
                 std::cerr << "Surface acquisition failed with status " << frame.status << '\n';
                 return Present::failed;
         }
-        if (!texture || !gpu.draw(texture.get(), total) ||
+        constexpr float max_delta = 64.0F;
+        const auto step = previous_total ? total - *previous_total : 0;
+        previous_total = total;
+        const SceneInput input{
+            .delta = std::clamp(static_cast<float>(step), -max_delta, max_delta),
+            .pointer_x = pointer_x,
+            .pointer_y = pointer_y};
+        if (!texture || !gpu.draw(texture.get(), total, Gpu::Clock::now(), input) ||
             wgpuSurfacePresent(surface.get()) != WGPUStatus_Success) {
             return Present::failed;
         }
@@ -160,6 +172,20 @@ auto Graphics::poll_close() const -> bool {
         if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED ||
             (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE)) {
             return true;
+        }
+        if (event.type == SDL_EVENT_MOUSE_MOTION) {
+            int w{};
+            int h{};
+            if (SDL_GetWindowSize(window_->window.get(), &w, &h) && w > 0 && h > 0) {
+                constexpr float kCenter = 0.5F;
+                constexpr float kViewportScale = 2.0F;
+                const auto span = static_cast<float>(std::min(w, h));
+                window_->pointer_x = (event.motion.x - kCenter * static_cast<float>(w)) * kViewportScale / span;
+                window_->pointer_y = (kCenter * static_cast<float>(h) - event.motion.y) * kViewportScale / span;
+            }
+        } else if (event.type == SDL_EVENT_WINDOW_MOUSE_LEAVE) {
+            window_->pointer_x = 0.0F;
+            window_->pointer_y = 0.0F;
         }
     }
     return false;

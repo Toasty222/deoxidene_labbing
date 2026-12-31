@@ -1,7 +1,6 @@
 #include "gpu.hpp"
 
 #include <algorithm>
-#include <array>
 #include <fstream>
 #include <iostream>
 #include <numbers>
@@ -56,7 +55,9 @@ struct Uniforms {
     float angle{};
     float srgb{};
     float time{};
-    std::array<float, 3> padding{};
+    float delta{};
+    float pointer_x{};
+    float pointer_y{};
 };
 static_assert(sizeof(Uniforms) == kUniformBytes);
 
@@ -281,7 +282,7 @@ auto Gpu::prepare_bindings() -> bool {
     return group_ && healthy();
 }
 
-auto Gpu::draw(WGPUTexture target, std::int64_t total, Clock::time_point now) -> bool {
+auto Gpu::draw(WGPUTexture target, std::int64_t total, Clock::time_point now, SceneInput input) -> bool {
     poll_shader(now);
     if (!pipeline_ || !healthy()) {
         return false;
@@ -292,7 +293,10 @@ auto Gpu::draw(WGPUTexture target, std::int64_t total, Clock::time_point now) ->
         .height = static_cast<float>(wgpuTextureGetHeight(target)),
         .angle = static_cast<float>(total % steps_per_turn) * (2 * std::numbers::pi_v<float> / steps_per_turn),
         .srgb = is_srgb(format_) ? 1.0F : 0.0F,
-        .time = std::chrono::duration<float>(now - started_).count()};
+        .time = std::chrono::duration<float>(now - started_).count(),
+        .delta = input.delta,
+        .pointer_x = input.pointer_x,
+        .pointer_y = input.pointer_y};
     wgpuQueueWriteBuffer(queue(), uniform_.get(), 0, &uniforms, sizeof(uniforms));
     auto view = adopt<wgpuTextureViewRelease>(wgpuTextureCreateView(target, nullptr));
     auto encoder = adopt<wgpuCommandEncoderRelease>(wgpuDeviceCreateCommandEncoder(device(), nullptr));
