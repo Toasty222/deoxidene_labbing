@@ -87,7 +87,7 @@ Break a line (for example, `const PETALS = oops;`) and save (`:w`). The window k
 
 ### Edit the compute shader (`shaders/compute.wgsl`)
 
-In the bottom-left split, tweak `ORBIT_RADIUS`, `ORBIT_SPEED`, or `SPREAD` and save (`:w`). The compute pass writes all 64 `vec4f` particles directly into a shared GPU storage buffer (`@group(0) @binding(1)`), which `triangle.wgsl` reads in the same command submission with zero CPU copy. Look for **`CS g2`** in the window title. Invalid compute edits roll back the exact same way.
+In the bottom-left split, tweak `ORBIT_RADIUS`, `ORBIT_SPEED`, `SPREAD`, or `FOLLOW` and save (`:w`). The compute pass runs a stateful ping-pong simulation over 64 `vec4f` particles (reads previous frame from `@binding(1)`, writes next frame to `@binding(2)`), which `triangle.wgsl` reads in the same command submission with zero CPU copy. Press **`R`** in the window to reset particles back to a clean ring. Look for **`CS g2`** in the window title. Invalid compute edits roll back the exact same way.
 
 ## 4. Edit Tier 1: QuickJS-NG Hot Reload
 

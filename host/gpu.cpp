@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <fstream>
 #include <iostream>
 #include <numbers>
@@ -195,6 +196,7 @@ auto Gpu::initialize(WGPUSurface surface, std::filesystem::path shader, std::fil
     if (!queue_ || !prepare_bindings()) {
         return false;
     }
+    reset_particles();
     shader_path_ = shader.empty() ? std::filesystem::path{DEOX_SHADER} : std::move(shader);
     compute_path_ = compute.empty() ? std::filesystem::path{DEOX_COMPUTE_SHADER} : std::move(compute);
     std::cout << "Watching " << shader_path_ << " and " << compute_path_ << '\n';
@@ -285,17 +287,53 @@ auto Gpu::replace_compute_pipeline(const std::string& source) -> bool {
     return true;
 }
 
+void Gpu::reset_particles() {
+    if (!queue_ || !storage_.at(0) || !storage_.at(1)) {
+        return;
+    }
+    constexpr float kInitialRadius = 0.62F;
+    constexpr std::size_t kFloatsPerParticle = 4;
+    std::array<float, kParticleCount * kFloatsPerParticle> initial{};
+    for (std::uint32_t i = 0; i < kParticleCount; ++i) {
+        const float frac = static_cast<float>(i) / static_cast<float>(kParticleCount);
+        const float theta = frac * 2.0F * std::numbers::pi_v<float>;
+        const auto base = static_cast<std::size_t>(i) * kFloatsPerParticle;
+        initial.at(base) = std::cos(theta) * kInitialRadius;
+        initial.at(base + 1) = std::sin(theta) * kInitialRadius;
+        initial.at(base + 2) = frac;
+        initial.at(base + 3) = 1.0F;
+    }
+    wgpuQueueWriteBuffer(queue(), storage_.at(0).get(), 0, initial.data(), kParticleBytes);
+    wgpuQueueWriteBuffer(queue(), storage_.at(1).get(), 0, initial.data(), kParticleBytes);
+    ping_pong_ = 0;
+    last_output_ = 1;
+}
+
 auto Gpu::prepare_bindings() -> bool {
-    // Keep both contracts fixed. Render reads the storage buffer that compute writes.
-    auto buffer = WGPU_BUFFER_DESCRIPTOR_INIT;
-    buffer.usage = WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst;
-    buffer.size = sizeof(Uniforms);
-    uniform_.reset(wgpuDeviceCreateBuffer(device(), &buffer));
-    auto storage = WGPU_BUFFER_DESCRIPTOR_INIT;
-    storage.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst;
-    storage.size = kParticleBytes;
-    storage_.reset(wgpuDeviceCreateBuffer(device(), &storage));
-    if (!uniform_ || !storage_ || !healthy()) {
+    // Keep both contracts fixed: triple-buffered uniform staging + ping-pong storage buffers.
+    auto uniform_desc = WGPU_BUFFER_DESCRIPTOR_INIT;
+    uniform_desc.usage = WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst;
+    uniform_desc.size = sizeof(Uniforms);
+    uniform_.reset(wgpuDeviceCreateBuffer(device(), &uniform_desc));
+    auto staging_desc = WGPU_BUFFER_DESCRIPTOR_INIT;
+    staging_desc.usage = WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst;
+    staging_desc.size = sizeof(Uniforms);
+    for (auto& slot : staging_) {
+        slot.reset(wgpuDeviceCreateBuffer(device(), &staging_desc));
+        if (!slot) {
+            return false;
+        }
+    }
+    auto storage_desc = WGPU_BUFFER_DESCRIPTOR_INIT;
+    storage_desc.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst;
+    storage_desc.size = kParticleBytes;
+    for (auto& buffer : storage_) {
+        buffer.reset(wgpuDeviceCreateBuffer(device(), &storage_desc));
+        if (!buffer) {
+            return false;
+        }
+    }
+    if (!uniform_ || !healthy()) {
         return false;
     }
 
@@ -342,13 +380,6 @@ auto Gpu::prepare_bindings() -> bool {
     render_pl.bindGroupLayoutCount = 1;
     render_pl.bindGroupLayouts = &render_bgl_handle;
     layout_.reset(wgpuDeviceCreatePipelineLayout(device(), &render_pl));
-    const std::array render_entries{make_entry(0, uniform_.get(), sizeof(Uniforms)),
-                                      make_entry(1, storage_.get(), kParticleBytes)};
-    auto render_group = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
-    render_group.layout = render_bgl.get();
-    render_group.entryCount = render_entries.size();
-    render_group.entries = render_entries.data();
-    group_.reset(wgpuDeviceCreateBindGroup(device(), &render_group));
 
     const std::array compute_layout_entries{
         make_binding({.slot = 0,
@@ -356,6 +387,10 @@ auto Gpu::prepare_bindings() -> bool {
                       .type = WGPUBufferBindingType_Uniform,
                       .size = sizeof(Uniforms)}),
         make_binding({.slot = 1,
+                      .visibility = WGPUShaderStage_Compute,
+                      .type = WGPUBufferBindingType_ReadOnlyStorage,
+                      .size = kParticleBytes}),
+        make_binding({.slot = 2,
                       .visibility = WGPUShaderStage_Compute,
                       .type = WGPUBufferBindingType_Storage,
                       .size = kParticleBytes})};
@@ -371,15 +406,29 @@ auto Gpu::prepare_bindings() -> bool {
     compute_pl.bindGroupLayoutCount = 1;
     compute_pl.bindGroupLayouts = &compute_bgl_handle;
     compute_layout_.reset(wgpuDeviceCreatePipelineLayout(device(), &compute_pl));
-    const std::array compute_entries{make_entry(0, uniform_.get(), sizeof(Uniforms)),
-                                       make_entry(1, storage_.get(), kParticleBytes)};
-    auto compute_group = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
-    compute_group.layout = compute_bgl.get();
-    compute_group.entryCount = compute_entries.size();
-    compute_group.entries = compute_entries.data();
-    compute_group_.reset(wgpuDeviceCreateBindGroup(device(), &compute_group));
 
-    return layout_ && group_ && compute_layout_ && compute_group_ && healthy();
+    for (std::size_t slot = 0; slot < 2; ++slot) {
+        const std::size_t next = 1 - slot;
+        const std::array render_entries{make_entry(0, uniform_.get(), sizeof(Uniforms)),
+                                          make_entry(1, storage_.at(next).get(), kParticleBytes)};
+        auto render_group = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+        render_group.layout = render_bgl.get();
+        render_group.entryCount = render_entries.size();
+        render_group.entries = render_entries.data();
+        group_.at(slot).reset(wgpuDeviceCreateBindGroup(device(), &render_group));
+
+        const std::array compute_entries{make_entry(0, uniform_.get(), sizeof(Uniforms)),
+                                           make_entry(1, storage_.at(slot).get(), kParticleBytes),
+                                           make_entry(2, storage_.at(next).get(), kParticleBytes)};
+        auto compute_group = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+        compute_group.layout = compute_bgl.get();
+        compute_group.entryCount = compute_entries.size();
+        compute_group.entries = compute_entries.data();
+        compute_group_.at(slot).reset(wgpuDeviceCreateBindGroup(device(), &compute_group));
+    }
+
+    return layout_ && compute_layout_ && group_.at(0) && group_.at(1) && compute_group_.at(0) &&
+           compute_group_.at(1) && healthy();
 }
 
 auto Gpu::draw(WGPUTexture target, std::int64_t total, Clock::time_point now, SceneInput input) -> bool {
@@ -397,12 +446,21 @@ auto Gpu::draw(WGPUTexture target, std::int64_t total, Clock::time_point now, Sc
         .delta = input.delta,
         .pointer_x = input.pointer_x,
         .pointer_y = input.pointer_y};
-    wgpuQueueWriteBuffer(queue(), uniform_.get(), 0, &uniforms, sizeof(uniforms));
+    auto* staging = staging_.at(staging_slot_).get();
+    staging_slot_ = (staging_slot_ + 1) % kStagingSlots;
+    wgpuQueueWriteBuffer(queue(), staging, 0, &uniforms, sizeof(uniforms));
+
+    const std::size_t slot = ping_pong_;
+    last_output_ = 1 - slot;
+    ping_pong_ = last_output_;
+
     auto view = adopt<wgpuTextureViewRelease>(wgpuTextureCreateView(target, nullptr));
     auto encoder = adopt<wgpuCommandEncoderRelease>(wgpuDeviceCreateCommandEncoder(device(), nullptr));
     if (!view || !encoder || !healthy()) {
         return false;
     }
+    wgpuCommandEncoderCopyBufferToBuffer(encoder.get(), staging, 0, uniform_.get(), 0, sizeof(uniforms));
+
     auto compute_pass_desc = WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
     auto compute_pass =
         adopt<wgpuComputePassEncoderRelease>(wgpuCommandEncoderBeginComputePass(encoder.get(), &compute_pass_desc));
@@ -410,7 +468,7 @@ auto Gpu::draw(WGPUTexture target, std::int64_t total, Clock::time_point now, Sc
         return false;
     }
     wgpuComputePassEncoderSetPipeline(compute_pass.get(), compute_pipeline_.get());
-    wgpuComputePassEncoderSetBindGroup(compute_pass.get(), 0, compute_group_.get(), 0, nullptr);
+    wgpuComputePassEncoderSetBindGroup(compute_pass.get(), 0, compute_group_.at(slot).get(), 0, nullptr);
     wgpuComputePassEncoderDispatchWorkgroups(compute_pass.get(), 1, 1, 1);
     wgpuComputePassEncoderEnd(compute_pass.get());
 
@@ -427,7 +485,7 @@ auto Gpu::draw(WGPUTexture target, std::int64_t total, Clock::time_point now, Sc
         return false;
     }
     wgpuRenderPassEncoderSetPipeline(pass.get(), pipeline_.get());
-    wgpuRenderPassEncoderSetBindGroup(pass.get(), 0, group_.get(), 0, nullptr);
+    wgpuRenderPassEncoderSetBindGroup(pass.get(), 0, group_.at(slot).get(), 0, nullptr);
     constexpr unsigned kBackgroundAndTriangleVertices = 6;
     wgpuRenderPassEncoderDraw(pass.get(), kBackgroundAndTriangleVertices, 1, 0, 0);
     wgpuRenderPassEncoderEnd(pass.get());

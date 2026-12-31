@@ -141,12 +141,14 @@ const std::filesystem::path compute_fixture{"compute-fixture.wgsl"};
 constexpr std::string_view compute_v1 = R"(
     struct Scene { size: vec2f, angle: f32, srgb: f32, time: f32, delta: f32, pointer: vec2f }
     @group(0) @binding(0) var<uniform> scene: Scene;
-    @group(0) @binding(1) var<storage, read_write> particles: array<vec4f>;
+    @group(0) @binding(1) var<storage, read> prev_particles: array<vec4f>;
+    @group(0) @binding(2) var<storage, read_write> particles: array<vec4f>;
     @compute @workgroup_size(64)
     fn compute_main(@builtin(global_invocation_id) id: vec3u) {
         let i = id.x;
         if (i < arrayLength(&particles)) {
-            particles[i] = vec4f(f32(i), scene.delta, scene.pointer.x, 1.0);
+            let prev = prev_particles[i];
+            particles[i] = vec4f(prev.w + 1.0, scene.delta, scene.pointer.x, prev.w + 1.0);
         }
     }
 )";
@@ -196,31 +198,43 @@ auto check_compute(Gpu& gpu, WGPUTexture image, WGPUBuffer staging) -> bool {
     using namespace std::chrono_literals;
     auto now = Gpu::Clock::now();
     const auto near = [](float a, float b) { return std::fabs(a - b) < 1e-4F; };
+    std::size_t expected_slot = gpu.staging_slot();
     const auto frame = [&](unsigned generation, SceneInput input, float expected_w) {
         now += 200ms;
-        return gpu.draw(image, 0, now, input) && gpu.healthy() && gpu.compute_generation() == generation &&
+        expected_slot = (expected_slot + 1) % Gpu::kStagingSlots;
+        return gpu.draw(image, 0, now, input) && gpu.healthy() &&
+               gpu.staging_slot() == expected_slot && gpu.compute_generation() == generation &&
                readback_particles(gpu, staging, [&](std::span<const float> p) {
-                   return near(p[0], 0.0F) && near(p[1], input.delta) && near(p[2], input.pointer_x) &&
-                          near(p[3], expected_w) && near(p[4 * 63], 63.0F);
+                   return near(p[1], input.delta) && near(p[2], input.pointer_x) &&
+                          near(p[3], expected_w) && near(p[4 * 63 + 3], expected_w);
                });
     };
     std::string compute_v2{compute_v1};
-    compute_v2.replace(compute_v2.find("1.0"), 3, "2.5");
+    compute_v2.replace(compute_v2.find("prev.w + 1.0"), 12, "prev.w + 2.0");
+    compute_v2.replace(compute_v2.find("prev.w + 1.0"), 12, "prev.w + 2.0");
     auto incompatible = compute_v2;
-    incompatible.replace(incompatible.find("binding(1)"), 10, "binding(2)");
+    incompatible.replace(incompatible.find("binding(2)"), 10, "binding(3)");
     auto missing_entry = compute_v2;
     missing_entry.replace(missing_entry.find("compute_main"), 12, "other");
     std::error_code error;
     const SceneInput input_a{.delta = 3.0F, .pointer_x = -0.25F, .pointer_y = 0.0F};
     const SceneInput input_b{.delta = 7.0F, .pointer_x = 0.5F, .pointer_y = 0.0F};
-    return frame(1, input_a, 1.0F) && frame(1, input_b, 1.0F) &&
-           save_to(compute_fixture, compute_v2) && frame(2, input_b, 2.5F) &&
-           save_to(compute_fixture, "invalid WGSL") && frame(2, input_b, 2.5F) &&
-           save_to(compute_fixture, incompatible) && frame(2, input_b, 2.5F) &&
-           save_to(compute_fixture, missing_entry) && frame(2, input_b, 2.5F) &&
-           save_to(compute_fixture, "") && frame(2, input_b, 2.5F) &&
-           std::filesystem::remove(compute_fixture, error) && frame(2, input_b, 2.5F) &&
-           save_to(compute_fixture, compute_v1) && frame(3, input_a, 1.0F);
+    if (!frame(1, input_a, 2.0F) || !frame(1, input_b, 3.0F)) {
+        return false;
+    }
+    // Reset restores both ping-pong buffers back to the initial ring (w == 1.0).
+    gpu.reset_particles();
+    if (!frame(1, input_a, 2.0F)) {
+        return false;
+    }
+    // Wrap staging ring and exercise live reload, rollback and recovery.
+    return save_to(compute_fixture, compute_v2) && frame(2, input_b, 4.0F) &&
+           save_to(compute_fixture, "invalid WGSL") && frame(2, input_b, 6.0F) &&
+           save_to(compute_fixture, incompatible) && frame(2, input_b, 8.0F) &&
+           save_to(compute_fixture, missing_entry) && frame(2, input_b, 10.0F) &&
+           save_to(compute_fixture, "") && frame(2, input_b, 12.0F) &&
+           std::filesystem::remove(compute_fixture, error) && frame(2, input_b, 14.0F) &&
+           save_to(compute_fixture, compute_v1) && frame(3, input_a, 15.0F);
 }
 
 auto check_reload(Gpu& gpu, WGPUTexture image, WGPUBuffer buffer) -> bool {

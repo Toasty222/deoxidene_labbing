@@ -175,7 +175,9 @@ auto Graphics::poll_close() const -> bool {
             (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE)) {
             return true;
         }
-        if (event.type == SDL_EVENT_MOUSE_MOTION) {
+        if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_R) {
+            window_->gpu.reset_particles();
+        } else if (event.type == SDL_EVENT_MOUSE_MOTION) {
             int w{};
             int h{};
             if (SDL_GetWindowSize(window_->window.get(), &w, &h) && w > 0 && h > 0) {
@@ -199,7 +201,7 @@ void Graphics::set_status(unsigned native_gen, std::optional<unsigned> script_ge
         title += " · JS g" + std::to_string(*script_gen);
     }
     title += " · WGSL g" + std::to_string(window_->gpu.shader_generation()) +
-             " · CS g" + std::to_string(window_->gpu.compute_generation()) + "  |  Esc: quit";
+             " · CS g" + std::to_string(window_->gpu.compute_generation()) + "  |  R: reset · Esc: quit";
     if (title != window_->last_title) {
         SDL_SetWindowTitle(window_->window.get(), title.c_str());
         window_->last_title = std::move(title);
