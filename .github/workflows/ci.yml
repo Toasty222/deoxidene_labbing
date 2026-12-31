@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 jobs:
   native-matrix:
@@ -18,9 +19,11 @@ jobs:
             preset: arm64-linux-release
           - os: windows-latest
             preset: x64-windows-release
+            arch: x64
           - os: windows-11-arm
             preset: arm64-windows-release
-          - os: macos-13
+            arch: arm64
+          - os: macos-15-intel
             preset: x64-macos-release
           - os: macos-latest
             preset: arm64-macos-release
@@ -28,6 +31,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: seanmiddleditch/gha-setup-ninja@master
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+        with:
+          arch: ${{ matrix.arch }}
       - name: Configure + build
         run: |
           cmake --preset ${{ matrix.preset }}
@@ -63,6 +70,46 @@ jobs:
             echo "expected ASan to abort on injected bug, got clean exit"
             exit 1
           fi
+
+  tsan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: seanmiddleditch/gha-setup-ninja@master
+      - name: Configure + build tsan
+        run: |
+          cmake --preset tsan
+          cmake --build build/tsan
+      - name: Test tsan
+        run: ctest --test-dir build/tsan --output-on-failure
+
+  quickjs:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: seanmiddleditch/gha-setup-ninja@master
+      - name: Configure + build quickjs
+        run: |
+          cmake --preset quickjs
+          cmake --build build/quickjs
+      - name: Test quickjs
+        run: ctest --test-dir build/quickjs --output-on-failure
+
+  quickjs-sanitize:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: seanmiddleditch/gha-setup-ninja@master
+      - name: Configure + build quickjs-sanitize
+        run: |
+          cmake --preset quickjs-sanitize
+          cmake --build build/quickjs-sanitize
+      - name: Test quickjs-sanitize
+        run: ctest --test-dir build/quickjs-sanitize --output-on-failure
 
   clang-tidy:
     runs-on: ubuntu-latest
