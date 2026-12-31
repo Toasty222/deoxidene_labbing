@@ -18,6 +18,9 @@
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <crt_externs.h>
+#endif
 #endif
 
 #include "deoxidene/result.hpp"
@@ -45,7 +48,12 @@ auto compile(const char* target) -> bool {
     std::array<char*, values.size() + 1> args{};
     std::ranges::transform(values, args.begin(), [](std::string& value) { return value.data(); });
     pid_t child{};
-    if (posix_spawn(&child, DEOX_CMAKE, nullptr, nullptr, args.data(), environ) != 0) {
+#ifdef __APPLE__
+    char** env = *_NSGetEnviron();
+#else
+    char** env = environ;
+#endif
+    if (posix_spawn(&child, DEOX_CMAKE, nullptr, nullptr, args.data(), env) != 0) {
         return false;
     }
     int status{};
@@ -134,14 +142,19 @@ struct Reload::Module {
 };
 
 Reload::Reload(PluginBuild build)
-    : worker_([this, build = std::move(build)](const std::stop_token& stop) { watch(stop, build); }) {}
+    : worker_([this, build = std::move(build)] { watch(build); }) {}
 
-Reload::~Reload() = default;
+Reload::~Reload() {
+    stop_.store(true);
+    if (worker_.joinable()) {
+        worker_.join();
+    }
+}
 
-void Reload::watch(const std::stop_token& stop, const PluginBuild& build) {
+void Reload::watch(const PluginBuild& build) {
     std::optional<fs::file_time_type> seen;
     unsigned generation = 0;
-    for (; !stop.stop_requested(); std::this_thread::sleep_for(100ms)) {
+    for (; !stop_.load(); std::this_thread::sleep_for(100ms)) {
         Box<Module> retired;
         {
             const std::scoped_lock lock{mutex_};
@@ -169,7 +182,7 @@ void Reload::watch(const std::stop_token& stop, const PluginBuild& build) {
             }
         }
         // If another edit arrived during compilation, build the latest source.
-        if (stop.stop_requested() || fs::last_write_time(build.source, error) != time) {
+        if (stop_.load() || fs::last_write_time(build.source, error) != time) {
             continue;
         }
         const std::scoped_lock lock{mutex_};

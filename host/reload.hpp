@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <filesystem>
 #include <mutex>
 #include <string>
@@ -29,13 +30,14 @@ class Reload {
 
   private:
     struct Module;
-    void watch(const std::stop_token& stop, const PluginBuild& build);
+    void watch(const PluginBuild& build);
 
     Box<Module> active_;
     std::mutex mutex_;
     Change change_ = Change::none;
     Box<Module> exchange_;
-    std::jthread worker_;  // Join before destroying modules or the mutex.
+    std::atomic_bool stop_{false};
+    std::thread worker_;  // Join before destroying modules or the mutex.
 };
 
 }  // namespace deoxidene::host
