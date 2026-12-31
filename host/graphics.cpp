@@ -132,6 +132,46 @@ auto draw_dial(const DialSpec& spec) -> bool {
     return changed;
 }
 
+struct SliderSpec {
+    const char* label;
+    float* value;
+    float min_value;
+    float max_value;
+    const char* format;
+};
+
+struct SliderEditState {
+    std::string active_label;
+    bool request_focus = false;
+};
+
+// Double-click any slider to type an exact value; Enter commits, Esc cancels.
+auto draw_slider(const SliderSpec& spec, SliderEditState& edit) -> bool {
+    if (edit.active_label == spec.label) {
+        if (edit.request_focus) {
+            ImGui::SetKeyboardFocusHere();
+            edit.request_focus = false;
+        }
+        const auto flags = static_cast<ImGuiInputTextFlags>(
+            static_cast<unsigned>(ImGuiInputTextFlags_AutoSelectAll) |
+            static_cast<unsigned>(ImGuiInputTextFlags_EnterReturnsTrue));
+        const bool committed = ImGui::InputFloat(spec.label, spec.value, 0.0F, 0.0F, spec.format, flags);
+        const bool escaped = ImGui::IsKeyPressed(ImGuiKey_Escape);
+        const bool blurred = ImGui::IsItemDeactivated();
+        if (committed || escaped || blurred) {
+            *spec.value = std::clamp(*spec.value, spec.min_value, spec.max_value);
+            edit.active_label.clear();
+        }
+        return committed;
+    }
+    const bool changed = ImGui::SliderFloat(spec.label, spec.value, spec.min_value, spec.max_value, spec.format);
+    if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+        edit.active_label = spec.label;
+        edit.request_focus = true;
+    }
+    return changed;
+}
+
 void print_params(const SceneParams& p) {
     std::cout << std::fixed << std::setprecision(2)
               << "params: LOOK=" << static_cast<int>(std::lround(p.look))
@@ -159,6 +199,7 @@ struct Graphics::Window {
     float pointer_y{};
     float last_delta{};
     SceneParams params{};
+    SliderEditState slider_edit;
     unsigned native_gen{};
     std::optional<unsigned> script_gen;
     std::string last_title;
@@ -166,6 +207,7 @@ struct Graphics::Window {
     auto init_imgui() -> bool {
         IMGUI_CHECKVERSION();
         ImGui::CreateContext();
+        ImGui::GetIO().IniFilename = nullptr;
         ImGui::StyleColorsDark();
         auto& style = ImGui::GetStyle();
         style.WindowRounding = 0.0F;
@@ -266,16 +308,23 @@ struct Graphics::Window {
                 draw_dial({.label = "Follow", .value = &params.follow, .min_value = kMinFollow,
                            .max_value = kMaxFollow, .default_value = SceneParams{}.follow});
 
-                ImGui::SeparatorText("Shader Sliders");
-                ImGui::SliderFloat("Petals", &params.petals, kMinPetals, kMaxPetals, "%.1f");
-                ImGui::SliderFloat("Twist", &params.twist, kMinTwist, kMaxTwist, "%.2f");
-                ImGui::SliderFloat("Speed", &params.speed, kMinSpeed, kMaxSpeed, "%.2f");
-                ImGui::SliderFloat("Hue", &params.hue, kMinHue, kMaxHue, "%.2f");
+                ImGui::SeparatorText("Shader Sliders (dbl-click type)");
+                draw_slider({.label = "Petals", .value = &params.petals, .min_value = kMinPetals,
+                             .max_value = kMaxPetals, .format = "%.1f"}, slider_edit);
+                draw_slider({.label = "Twist", .value = &params.twist, .min_value = kMinTwist,
+                             .max_value = kMaxTwist, .format = "%.2f"}, slider_edit);
+                draw_slider({.label = "Speed", .value = &params.speed, .min_value = kMinSpeed,
+                             .max_value = kMaxSpeed, .format = "%.2f"}, slider_edit);
+                draw_slider({.label = "Hue", .value = &params.hue, .min_value = kMinHue,
+                             .max_value = kMaxHue, .format = "%.2f"}, slider_edit);
 
                 ImGui::SeparatorText("Compute Particles");
-                ImGui::SliderFloat("Orbit R", &params.orbit_radius, kMinOrbitRadius, kMaxOrbitRadius, "%.2f");
-                ImGui::SliderFloat("Orbit Spd", &params.orbit_speed, kMinOrbitSpeed, kMaxOrbitSpeed, "%.2f");
-                ImGui::SliderFloat("Follow", &params.follow, kMinFollow, kMaxFollow, "%.2f");
+                draw_slider({.label = "Orbit R", .value = &params.orbit_radius, .min_value = kMinOrbitRadius,
+                             .max_value = kMaxOrbitRadius, .format = "%.2f"}, slider_edit);
+                draw_slider({.label = "Orbit Spd", .value = &params.orbit_speed, .min_value = kMinOrbitSpeed,
+                             .max_value = kMaxOrbitSpeed, .format = "%.2f"}, slider_edit);
+                draw_slider({.label = "Follow", .value = &params.follow, .min_value = kMinFollow,
+                             .max_value = kMaxFollow, .format = "%.2f"}, slider_edit);
 
                 ImGui::Separator();
                 if (ImGui::Button("Reset Particles (R)")) {
@@ -486,8 +535,15 @@ auto Graphics::poll_close() const -> bool {
         }
         const bool capture_mouse = window_->imgui_ready && ImGui::GetIO().WantCaptureMouse;
         const bool capture_keys = window_->imgui_ready && ImGui::GetIO().WantCaptureKeyboard;
-        if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED ||
-            (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE)) {
+        if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
+            return true;
+        }
+        if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE) {
+            if (!window_->slider_edit.active_label.empty()) {
+                window_->slider_edit.active_label.clear();
+                window_->slider_edit.request_focus = false;
+                continue;
+            }
             return true;
         }
         if (event.type == SDL_EVENT_KEY_DOWN && !capture_keys) {

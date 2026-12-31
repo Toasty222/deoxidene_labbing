@@ -18,7 +18,7 @@ This document records what deoxidene is built on, why, and what has been measure
 
 | Area | Decision | Status | Evidence |
 | --- | --- | --- | --- |
-| Core language | C++23 | Measured | Library and tests on Linux (GCC 15.2); Windows and macOS builds and CI pending |
+| Core language | C++23 | Tested | CI passes on Linux (x64, arm64), Windows (x64, arm64 MSVC), and macOS (Intel, arm64 with QuickJS) |
 | Core dependencies | `std` plus vendored `third_party/tl/expected.hpp` as fallback | Measured | Committed `34a7981` |
 | Toolchain for cross builds | `zig c++` (zig 0.14.1) | Measured | Hello program builds and links for Windows x86-64, macOS arm64, Linux x86-64 and aarch64; not run |
 | Hot reload | Versioned native plugin libraries, reloaded at frame boundaries | Tested on Linux | `hot_reload` and `host_smoke` in CTest |
@@ -168,13 +168,16 @@ On Linux x86-64 with GCC 16.2.1, the core tests, frame budget checks and native 
 
 The `webgpu` and `webgpu-js` suites passed on Linux x86-64 with a GeForce GTX 1660 Ti. Presentation, resize and Escape were exercised on Wayland and X11. A windowed run also exercised native and script replacement and script rollback.
 
+GitHub Actions CI run `52903105017` passed 12/13 jobs:
+
+- `native-matrix`: `ubuntu-latest` (x64), `ubuntu-24.04-arm` (arm64), `windows-latest` (x64 MSVC), `windows-11-arm` (arm64 MSVC), and `macos-15-intel` (x64). (`native-matrix` on `macos-latest` arm64 timed out waiting for a hosted runner; `quickjs (macos-latest)` arm64 passed in 36 s.)
+- `quickjs` (Linux & macOS arm64), `quickjs-sanitize`, `sanitizers` (ASan + UBSan), `tsan`, `clang-tidy`, and `native-perf`.
+
 Not verified:
 
-- Windows (MSVC and MinGW) and macOS **builds and runs of the library and tests**. CI has not run.
 - The scripts on Windows (`scripts/deoxidene.ps1`), since no PowerShell is installed here.
-- Hot reload on Windows and macOS.
-- QuickJS-NG cross builds. The `quickjs` and `quickjs-sanitize` suites were run on Linux x86-64 with GCC 16.2.1.
-- WebGPU on Windows, macOS and Linux arm64.
+- WebGPU (SDL3 + `wgpu-native` + Dear ImGui) on Windows, macOS, and Linux arm64.
+- `native-matrix (macos-latest, arm64-macos-release)` pending hosted runner capacity.
 
 An earlier build directory kept a vcpkg toolchain in its CMake cache, although the presets no longer name one. The directories were removed and configured from scratch; the debug configure now shows no toolchain.
 
@@ -185,4 +188,4 @@ An earlier build directory kept a vcpkg toolchain in its CMake cache, although t
 - **Native reload scope.** The watcher handles a single source file. Header-only edits require a restart. Builds share the configured build tree, so use one host per build directory.
 - **Mojo on Windows.** The core does not depend on Mojo, so this is a missed option rather than a blocker. Revisit when native Windows ships.
 - **Noisy measurements.** The host had a load average of 6 to 10 during the call-overhead runs. Repeat the numbers on an idle machine before quoting them externally.
-- **MSVC behaviour** of the `SmallVec`, `NotNull`, `Arena`, `Pool` and `JobSystem` code is untested until CI runs.
+- **MSVC behaviour** of the `SmallVec`, `NotNull`, `Arena`, `Pool`, `JobSystem`, and native `Reload` code passed in CI run `52903105017` (`windows-latest` x64 and `windows-11-arm` arm64).
