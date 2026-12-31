@@ -12,13 +12,36 @@
 #include <type_traits>
 #include <vector>
 
+#if defined(__linux__)
+#include <sched.h>
+#endif
+
 namespace deoxidene {
 
 class JobSystem {
   public:
-    static auto default_workers() noexcept -> std::size_t {
+    static auto available_cpus() noexcept -> std::size_t {
         const std::size_t hardware = std::thread::hardware_concurrency();
-        return hardware > 1 ? hardware - 1 : 0;
+#if defined(__linux__)
+        cpu_set_t set{};
+        if (sched_getaffinity(0, sizeof(set), &set) == 0) {
+            const int count = CPU_COUNT(&set);
+            if (count > 0) {
+                const auto affinity = static_cast<std::size_t>(count);
+                return hardware > 0 ? std::min(hardware, affinity) : affinity;
+            }
+        }
+#endif
+        return hardware;
+    }
+
+    static auto default_workers() noexcept -> std::size_t {
+        const std::size_t cpus = available_cpus();
+        return cpus > 1 ? cpus - 1 : 0;
+    }
+
+    [[nodiscard]] auto worker_count() const noexcept -> std::size_t {
+        return threads_.size();
     }
 
     explicit JobSystem(std::size_t workers = default_workers()) {

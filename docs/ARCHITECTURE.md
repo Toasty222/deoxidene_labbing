@@ -128,7 +128,7 @@ The historical spike built on the frame thread. Its timings describe that protot
 
 ## Parallelism
 
-- **Job system (`jobs.hpp`, tested).** `JobSystem` starts `default_workers()` threads (hardware threads minus one). `parallel_for(count, chunk, body)` splits `[0, count)` into chunks that the workers and the calling thread claim with an atomic counter. The call returns when every chunk is done. A batch lives on the caller's stack, so a call allocates nothing. Calls are serialized by a mutex, a body must be const-callable and must not throw, and a body cannot call `parallel_for`. A `count` that fits in one chunk, or a system with zero workers, runs inline on the caller.
+- **Job system (`jobs.hpp`, tested).** `JobSystem` starts `default_workers()` threads (`available_cpus()` minus one). On Linux, `available_cpus()` reads `sched_getaffinity` and caps to `std::thread::hardware_concurrency()` so pinned processes do not oversubscribe cores. `parallel_for(count, chunk, body)` splits `[0, count)` into chunks that the workers and the calling thread claim with an atomic counter. The call returns when every chunk is done. A batch lives on the caller's stack, so a call allocates nothing. Calls are serialized by a mutex, a body must be const-callable and must not throw, and a body cannot call `parallel_for`. A `count` that fits in one chunk, or a system with zero workers, runs inline on the caller.
 - **Measured:** `deoxidene_bench` runs a 16-round `sqrt` kernel over 1M elements. Serial takes 38.3 ms; `parallel_for` with 15 workers and the caller takes 5.2 ms, a 7.35x speedup, and the two outputs are equal element by element. These numbers are from one run on a host with 12 usable CPUs (see the risks below).
 - **Not built yet.** Work-stealing (added only if profiling shows the shared queue is the bottleneck), and a fork-join graph per frame where tasks depend on each other.
 - **SIMD (planned).** Start with the compiler's auto-vectorization over structure-of-arrays layouts, which needs no dependency. Google Highway is the candidate for hand-written kernels, as an opt-in module. Not yet evaluated here.
@@ -181,7 +181,7 @@ An earlier build directory kept a vcpkg toolchain in its CMake cache, although t
 ## Open risks
 
 - **Zig is pre-1.0.** Each release changes the standard library. Keep the zig pin in one place once it is used.
-- **Worker count can oversubscribe.** `JobSystem` takes its count from `std::thread::hardware_concurrency()`, which reported 16 here while `nproc` reported 12 usable CPUs. Under many parallel agents, each process will oversubscribe the machine. Planned: read the process's affinity where the platform exposes it, and let the caller pass a smaller count.
+- **Worker count on non-Linux.** On Linux, `JobSystem::available_cpus()` respects `sched_getaffinity`. On other platforms it still falls back to `std::thread::hardware_concurrency()`, though callers can always pass an explicit worker count.
 - **Native reload scope.** The watcher handles a single source file. Header-only edits require a restart. Builds share the configured build tree, so use one host per build directory.
 - **Mojo on Windows.** The core does not depend on Mojo, so this is a missed option rather than a blocker. Revisit when native Windows ships.
 - **Noisy measurements.** The host had a load average of 6 to 10 during the call-overhead runs. Repeat the numbers on an idle machine before quoting them externally.

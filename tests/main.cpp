@@ -198,6 +198,18 @@ void test_jobs() {
         }
     });
     check(calls == 2 && first == 1 && last == 1, "final partial chunk stops at SIZE_MAX");
+
+    const std::size_t cpus = deoxidene::JobSystem::available_cpus();
+    const std::size_t hardware = std::thread::hardware_concurrency();
+    const std::size_t expected_default = cpus > 1 ? cpus - 1 : 0;
+    check(hardware == 0 || cpus <= hardware, "available_cpus does not exceed hardware_concurrency");
+    check(deoxidene::JobSystem::default_workers() == expected_default,
+          "default_workers leaves one core for the caller");
+    deoxidene::JobSystem default_jobs;
+    check(default_jobs.worker_count() == expected_default, "default JobSystem matches default_workers");
+    deoxidene::JobSystem two_jobs{2};
+    check(two_jobs.worker_count() == 2, "explicit worker count is honored");
+    check(serial.worker_count() == 0, "zero worker count is honored");
 }
 
 }  // namespace
