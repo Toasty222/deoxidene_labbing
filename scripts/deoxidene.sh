@@ -14,6 +14,8 @@ Usage:
   deoxidene.sh run [preset] [args] Build then run the hello example
   deoxidene.sh host [--frames N]   Run the debug host and watch plugins/counter.cpp
   deoxidene.sh host-js [--frames N] Run the host with QuickJS-NG and scripts/js/counter.js
+    --timings                       Print the frame timing summary on exit (both hosts)
+    --js-budget-us N                Script budget in microseconds (host-js only, 1..16667)
   deoxidene.sh test [preset]       Build then run the CTest suite (default preset: debug)
   deoxidene.sh test-sanitize       Run CTest and hello under the asan-ubsan preset
   deoxidene.sh tidy                Run clang-tidy over include/

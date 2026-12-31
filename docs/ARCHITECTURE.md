@@ -27,6 +27,15 @@ This document records what deoxidene is built on, why, and what has been measure
 | Parallel work | `JobSystem`: fixed worker pool, `parallel_for` with the caller taking part | Tested; speedup measured | Compute-bound kernel, 1M elements: 7.35x on 16 hardware threads, identical output |
 | Memory | `Arena` (frame-scoped bump allocation) and `Pool<T>` (persistent slots); spans across boundaries | Tested | Zero-copy buffer sharing with QuickJS measured. CTest checks the simulated frame allocation budget. |
 
+## Runtime lifecycle
+
+`host/runtime.cpp` owns the state, native loader, optional script engine and cumulative timing statistics. The console driver owns argument parsing, output, the stop signal and frame pacing.
+
+1. **Initialize.** From `stopped`, `initialize` resets state and timing counters, starts the native build worker and enters `waiting`. Repeated initialization fails. Polls before the first valid plugin arrives advance neither the frame count nor timing samples.
+2. **Reload.** At the start of each `update`, the frame thread checks for a prepared module without waiting on the worker. A successful handoff enters `running`. Rejected replacements preserve the previous generation.
+3. **Update.** Advance the frame number once, invoke the native callback and use the remaining frame time for optional script work. The runtime records elapsed time using a steady clock. Console output, pacing sleep and background compilation fall outside the measured interval.
+4. **Shut down.** `shutdown` releases JavaScript views, joins the build worker and releases modules. An in-progress compiler invocation can delay shutdown. State and statistics remain readable until the next initialization. Repeated shutdown is harmless. Updates while stopped return `LifecycleError::stopped`.
+
 ## Execution tiers
 
 ### Tier 0: native plugins (performance code and HMR)
@@ -48,12 +57,12 @@ Lua 5.4 is smaller and a fine interpreter, but it has no typed arrays. Zero-copy
 
 #### Counter script contract
 
-The `quickjs` preset enables `DEOXIDENE_ENABLE_QUICKJS`. Only the host and its scripting test link the interpreter. The core headers and native presets remain independent of it.
+The `quickjs` preset enables `DEOXIDENE_ENABLE_QUICKJS`. Only the host runtime and related tests link the interpreter. The core headers and native presets remain independent of it.
 
 - **Order and lifetime.** On each active frame the host advances the frame number, invokes the native plugin, then calls `update(total, frame)` on the same thread. The one-element `BigInt64Array` borrows exactly the eight bytes of `DeoxState::total` with no reallocator. The frame is a BigInt value. The host keeps the state at a stable address until both script engines are destroyed.
 - **Postconditions.** A successful update returns `undefined`, leaves no queued JavaScript jobs, keeps the buffer attached and leaves the total between −(2⁶²−1) and 2⁶²−1 inclusive. The bound leaves room for native increments and signed step reporting in the demo.
-- **Replacement.** Every 100 ms the host checks the script timestamp. An edit gets a fresh runtime. Only a successful first update replaces the active script. On failure the host restores the post-native total and runs the previous script once. If an active script fails later, the host restores the total and disables that script until a new edit. Script globals reset on replacement. The shared total persists.
-- **Budgets.** Each runtime has an 8 MiB heap limit. The source limit is 1 MiB. The interpreter checks cooperative deadlines of 50 ms for initialization and 10 ms per call. These checks can interrupt a runaway loop but cannot guarantee frame time. File I/O, evaluation and garbage collection can stall the host. Use trusted local scripts only.
+- **Replacement.** Every 100 ms the host checks the script timestamp. An edit gets a fresh runtime. Only a successful first update replaces the active script. On failure the host restores the post-native total and runs the previous script once if time remains. When a candidate exhausts the budget, the old script resumes on the next frame. An active script that fails or times out loses its writes and is disabled until a new edit. Script globals reset on replacement. The shared total persists.
+- **Budgets.** Each engine has an 8 MiB heap limit. The source limit is 1 MiB. The deadline is the earlier of the end of the 16,667 µs frame and the script phase start plus its budget (10,000 µs by default). File reads, initialization, trial execution and fallback share that deadline. A native overrun skips scripting. The interpreter polls for interruptions and the host checks again after the callback before accepting its writes. This cannot guarantee frame time. File I/O, built-ins, teardown and garbage collection can stall the host. Use trusted local scripts only.
 
 ### Tier 2: GPU compute and graphics (WebGPU)
 

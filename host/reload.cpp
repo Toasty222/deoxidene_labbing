@@ -1,7 +1,9 @@
 #include "reload.hpp"
 
+#include <algorithm>
+#include <array>
 #include <chrono>
-#include <cstdio>
+#include <iostream>
 #include <optional>
 #include <string>
 #include <utility>
@@ -34,13 +36,16 @@ auto compile(const char* target) -> bool {
     const auto directory = L"\"" + fs::path{DEOX_BUILD}.wstring() + L"\"";
     const auto name = fs::path{target}.wstring();
     const auto config = fs::path{DEOX_CONFIG}.wstring();
-    const wchar_t* args[]{program.c_str(), L"--build", directory.c_str(), L"--target", name.c_str(),
-                          L"--config", config.c_str(), nullptr};
-    return _wspawnv(_P_WAIT, cmake.c_str(), args) == 0;
+    const auto args = std::to_array<const wchar_t*>({program.c_str(), L"--build", directory.c_str(), L"--target",
+                                                      name.c_str(), L"--config", config.c_str(), nullptr});
+    return _wspawnv(_P_WAIT, cmake.c_str(), args.data()) == 0;
 #else
-    const char* args[]{DEOX_CMAKE, "--build", DEOX_BUILD, "--target", target, "--config", DEOX_CONFIG, nullptr};
+    auto values = std::to_array<std::string>(
+        {DEOX_CMAKE, "--build", DEOX_BUILD, "--target", target, "--config", DEOX_CONFIG});
+    std::array<char*, values.size() + 1> args{};
+    std::ranges::transform(values, args.begin(), [](std::string& value) { return value.data(); });
     pid_t child{};
-    if (posix_spawn(&child, DEOX_CMAKE, nullptr, nullptr, const_cast<char**>(args), environ) != 0) {
+    if (posix_spawn(&child, DEOX_CMAKE, nullptr, nullptr, args.data(), environ) != 0) {
         return false;
     }
     int status{};
@@ -63,6 +68,12 @@ struct Reload::Module {
     void* handle{};
 #endif
     const DeoxPluginApi* api{};
+
+    Module() = default;
+    Module(const Module&) = delete;
+    Module(Module&&) = delete;
+    auto operator=(const Module&) -> Module& = delete;
+    auto operator=(Module&&) -> Module& = delete;
 
     ~Module() {
         if (handle) {
@@ -89,28 +100,31 @@ struct Reload::Module {
                                binary.extension().string());
         std::error_code error;
         if (!fs::copy_file(binary, copy, error)) {
-            std::fprintf(stderr, "Plugin copy failed: %s\n", error.message().c_str());
+            std::cerr << "Plugin copy failed: " << error.message() << '\n';
             return Fail(Change::load_failed);
         }
         path = std::move(copy);
 #ifdef _WIN32
         handle = LoadLibraryW(path.c_str());
         if (!handle) {
-            std::fprintf(stderr, "LoadLibrary failed: %lu\n", GetLastError());
+            const auto code = GetLastError();
+            std::cerr << "LoadLibrary failed: " << code << '\n';
             return Fail(Change::load_failed);
         }
-        const auto entry = reinterpret_cast<DeoxPluginEntry>(GetProcAddress(handle, "deox_plugin_api"));
+        const auto symbol = GetProcAddress(handle, "deox_plugin_api");
 #else
         handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
         if (!handle) {
-            std::fprintf(stderr, "dlopen failed: %s\n", dlerror());
+            std::cerr << "dlopen failed: " << dlerror() << '\n';
             return Fail(Change::load_failed);
         }
-        const auto entry = reinterpret_cast<DeoxPluginEntry>(dlsym(handle, "deox_plugin_api"));
+        const auto symbol = dlsym(handle, "deox_plugin_api");
 #endif
-        if (!entry) {
+        if (!symbol) {
             return Fail(Change::missing_entry);
         }
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): The OS loader returns an untyped symbol.
+        const auto entry = reinterpret_cast<DeoxPluginEntry>(symbol);
         api = entry();
         if (!api || api->abi != kDeoxAbi || !api->update) {
             return Fail(Change::invalid_api);
@@ -120,11 +134,11 @@ struct Reload::Module {
 };
 
 Reload::Reload(PluginBuild build)
-    : worker_([this, build = std::move(build)](std::stop_token stop) { watch(stop, build); }) {}
+    : worker_([this, build = std::move(build)](const std::stop_token& stop) { watch(stop, build); }) {}
 
 Reload::~Reload() = default;
 
-void Reload::watch(std::stop_token stop, const PluginBuild& build) {
+void Reload::watch(const std::stop_token& stop, const PluginBuild& build) {
     std::optional<fs::file_time_type> seen;
     unsigned generation = 0;
     for (; !stop.stop_requested(); std::this_thread::sleep_for(100ms)) {
@@ -147,7 +161,7 @@ void Reload::watch(std::stop_token stop, const PluginBuild& build) {
         auto candidate = make_box<Module>();
         Change result = Change::source_missing;
         if (!error) {
-            if (compile(build.target)) {
+            if (compile(build.target.c_str())) {
                 const auto loaded = candidate->load(build.module, ++generation);
                 result = loaded ? Change::activated : loaded.error();
             } else {
@@ -166,22 +180,22 @@ void Reload::watch(std::stop_token stop, const PluginBuild& build) {
     }
 }
 
-auto Reload::tick(DeoxState& state) -> Change {
-    Change result = Change::none;
-    {
-        const std::unique_lock lock{mutex_, std::try_to_lock};
-        if (lock) {
-            result = std::exchange(change_, Change::none);
-            if (result == Change::activated) {
-                active_.swap(exchange_);
-            }
-        }
+auto Reload::poll() -> Change {
+    const std::unique_lock lock{mutex_, std::try_to_lock};
+    if (!lock) {
+        return Change::none;
     }
-    if (active_) {
-        ++state.frames;
-        active_->api->update(&state);
+    const auto result = std::exchange(change_, Change::none);
+    if (result == Change::activated) {
+        active_.swap(exchange_);
     }
     return result;
+}
+
+void Reload::update(DeoxState& state) const {
+    if (active_) {
+        active_->api->update(&state);
+    }
 }
 
 }  // namespace deoxidene::host

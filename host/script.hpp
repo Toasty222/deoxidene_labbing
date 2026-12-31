@@ -15,6 +15,10 @@ namespace deoxidene::host {
 class CounterScript {
   public:
     using Clock = std::chrono::steady_clock;
+    struct Window {
+        Clock::time_point now;
+        Clock::time_point deadline;
+    };
     CounterScript(DeoxState& state, std::filesystem::path source);
     ~CounterScript();
     CounterScript(const CounterScript&) = delete;
@@ -22,8 +26,8 @@ class CounterScript {
     auto operator=(const CounterScript&) -> CounterScript& = delete;
     auto operator=(CounterScript&&) -> CounterScript& = delete;
 
-    // Run once after the native update. A rejected edit still runs the old script.
-    [[nodiscard]] auto tick(Clock::time_point now) -> Result<void, std::string>;
+    // Loading, candidate validation and fallback share a single deadline.
+    [[nodiscard]] auto tick(Window window) -> Result<void, std::string>;
     [[nodiscard]] auto generation() const noexcept -> unsigned { return generation_; }
 
   private:

@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <mutex>
+#include <string>
 #include <thread>
 
 #include "deoxidene/ownership.hpp"
@@ -11,7 +12,7 @@ namespace deoxidene::host {
 
 struct PluginBuild {
     std::filesystem::path source;
-    const char* target;
+    std::string target;
     std::filesystem::path module;
 };
 
@@ -23,11 +24,12 @@ class Reload {
     ~Reload();
 
     // Single frame thread. The callback must finish all plugin work before returning.
-    [[nodiscard]] auto tick(DeoxState& state) -> Change;
+    [[nodiscard]] auto poll() -> Change;
+    void update(DeoxState& state) const;
 
   private:
     struct Module;
-    void watch(std::stop_token stop, const PluginBuild& build);
+    void watch(const std::stop_token& stop, const PluginBuild& build);
 
     Box<Module> active_;
     std::mutex mutex_;

@@ -1,21 +1,26 @@
 #include <atomic>
 #include <chrono>
-#include <cinttypes>
 #include <csignal>
-#include <cstdio>
+#include <iomanip>
+#include <iostream>
+#include <optional>
+#include <span>
 #include <string_view>
 #include <thread>
+#include <utility>
 
 #include "deoxidene/parse.hpp"
-#include "reload.hpp"
-#ifdef DEOX_SCRIPT
-#include "script.hpp"
-#endif
+#include "runtime.hpp"
 
 namespace {
 
 using deoxidene::host::Change;
-std::atomic_flag stopped{};
+constexpr std::uint64_t kReportInterval = 60;
+
+auto stop_flag() noexcept -> std::atomic_flag& {
+    static constinit std::atomic_flag stopped{};
+    return stopped;
+}
 
 auto reason(Change change) -> const char* {
     switch (change) {
@@ -34,69 +39,125 @@ auto reason(Change change) -> const char* {
     }
 }
 
-}  // namespace
+struct Options {
+    std::uint64_t frames{};
+    bool timings{};
+    std::chrono::microseconds budget = deoxidene::host::kScriptBudget;
+};
 
-auto main(int argc, char** argv) -> int {
-    std::uint64_t limit = 0;
-    if (argc == 3 && std::string_view{argv[1]} == "--frames") {
-        const auto count = deoxidene::parse_positive_int(argv[2]);
-        if (count && *count > 0) {
-            limit = static_cast<std::uint64_t>(*count);
+auto parse_options(std::span<char*> args) -> std::optional<Options> {
+    Options options{};
+    while (!args.empty()) {
+        const std::string_view flag{args.front()};
+        args = args.subspan(1);
+        if (flag == "--timings") {
+            options.timings = true;
+            continue;
+        }
+        if (args.empty()) {
+            return std::nullopt;
+        }
+        const auto value = deoxidene::parse_positive_int(args.front());
+        args = args.subspan(1);
+        if (!value || *value <= 0) {
+            return std::nullopt;
+        }
+        if (flag == "--frames") {
+            options.frames = static_cast<std::uint64_t>(*value);
+#ifdef DEOX_SCRIPT
+        } else if (flag == "--js-budget-us" && *value <= deoxidene::host::kFramePeriod.count()) {
+            options.budget = std::chrono::microseconds{*value};
+#endif
+        } else {
+            return std::nullopt;
         }
     }
-    if (argc != 1 && !limit) {
-        std::fputs("Usage: deoxidene_host [--frames N]\n", stderr);
-        return 2;
-    }
-    std::signal(SIGINT, [](int) { stopped.test_and_set(); });
-    std::printf("Watching %s\nEdit kStep and save. Press Ctrl+C to exit.\n", DEOX_SOURCE);
-    std::fflush(stdout);
-    deoxidene::host::Reload reload{{DEOX_SOURCE, DEOX_TARGET, DEOX_MODULE}};
-    DeoxState state{};
-#ifdef DEOX_SCRIPT
-    deoxidene::host::CounterScript script{state, DEOX_SCRIPT};
-    std::printf("Watching %s after each native update\n", DEOX_SCRIPT);
-#endif
-    unsigned generation = 0;
-    while (!stopped.test()) {
+    return options;
+}
+
+void print_timings(const deoxidene::host::Timings& stats) {
+    const auto us = [](auto duration) { return std::chrono::duration<double, std::micro>{duration}.count(); };
+    const double samples = stats.samples ? static_cast<double>(stats.samples) : 1.0;
+    const auto work = stats.reload + stats.native + stats.script;
+    const double share = us(work) > 0 ? 100.0 * us(stats.script) / us(work) : 0;
+    std::cout << std::fixed << std::setprecision(2)
+              << "frames=" << stats.samples << " work_avg_us=" << us(work) / samples
+              << " work_max_us=" << us(stats.peak_frame) << " frame_overruns=" << stats.frame_overruns
+              << "\nreload_avg_us=" << us(stats.reload) / samples << " native_avg_us=" << us(stats.native) / samples
+              << " js_avg_us=" << us(stats.script) / samples << " js_max_us=" << us(stats.peak_script)
+              << " js_work_share=" << share << "% js_overruns=" << stats.script_overruns
+              << " js_skips=" << stats.script_skips << '\n';
+}
+
+auto run(deoxidene::host::Runtime& runtime, std::uint64_t limit) -> int {
+    const auto& state = runtime.state();
+    while (!stop_flag().test()) {
         const auto start = std::chrono::steady_clock::now();
         const auto previous = state.total;
-        const auto change = reload.tick(state);
-        if (change == Change::activated) {
-            ++generation;
-        } else if (change != Change::none) {
-            std::fprintf(stderr, "%s. %s\n", reason(change),
-                         generation ? "Keeping the active plugin." : "Waiting for a valid edit.");
-            if (limit && !generation) {
+        const auto frame = runtime.update();
+        if (!frame) {
+            std::cerr << "Cannot update a stopped runtime\n";
+            return 1;
+        }
+        if (frame->change != Change::none && frame->change != Change::activated) {
+            std::cerr << reason(frame->change)
+                      << (runtime.generation() ? ". Keeping the active plugin.\n" : ". Waiting for a valid edit.\n");
+            if (limit && !runtime.generation()) {
                 return 1;
             }
         }
-        bool changed = change == Change::activated;
-#ifdef DEOX_SCRIPT
-        if (generation) {
-            const auto prior = script.generation();
-            const auto result = script.tick(start);
-            if (!result) {
-                std::fprintf(stderr, "counter.js: %s\n", result.error().c_str());
-                if (limit) {
-                    return 1;
-                }
-            }
-            if (script.generation() != prior) {
-                std::printf("Activated counter.js generation %u\n", script.generation());
-                changed = true;
+        if (frame->script_error) {
+            std::cerr << "counter.js: " << *frame->script_error << '\n';
+            if (limit) {
+                return 1;
             }
         }
-#endif
-        if (generation && (changed || state.frames % 60 == 0 || state.frames == limit)) {
-            std::printf("generation=%u frame=%" PRIu64 " total=%" PRId64 " step=%" PRId64 "\n",
-                        generation, state.frames, state.total, state.total - previous);
-            std::fflush(stdout);
+        if (frame->script_changed) {
+            std::cout << "Activated counter.js generation " << runtime.script_generation() << '\n';
+        }
+        const bool changed = frame->change == Change::activated || frame->script_changed;
+        if (runtime.generation() && (changed || state.frames % kReportInterval == 0 || state.frames == limit)) {
+            std::cout << "generation=" << runtime.generation() << " frame=" << state.frames
+                      << " total=" << state.total << " step=" << state.total - previous << '\n' << std::flush;
         }
         if (limit && state.frames >= limit) {
             break;
         }
-        std::this_thread::sleep_until(start + std::chrono::microseconds{16'667});
+        std::this_thread::sleep_until(start + deoxidene::host::kFramePeriod);
     }
     return 0;
+}
+
+}  // namespace
+
+auto main(int argc, char** argv) -> int {
+    const auto options = parse_options(std::span{argv, static_cast<std::size_t>(argc)}.subspan(1));
+    if (!options) {
+        std::cerr << "Usage: deoxidene_host [--frames N] [--timings]"
+#ifdef DEOX_SCRIPT
+                   " [--js-budget-us 1..16667]"
+#endif
+                     "\n";
+        return 2;
+    }
+    std::signal(SIGINT, [](int) { stop_flag().test_and_set(); });
+    deoxidene::host::RuntimeConfig config{
+        .plugin = {.source = DEOX_SOURCE, .target = DEOX_TARGET, .module = DEOX_MODULE}};
+#ifdef DEOX_SCRIPT
+    config.script = DEOX_SCRIPT;
+    config.script_budget = options->budget;
+    std::cout << "Watching " << DEOX_SCRIPT << " with a " << config.script_budget.count() << " us script budget\n";
+#endif
+    std::cout << "Watching " << DEOX_SOURCE << "\nEdit kStep and save. Press Ctrl+C to exit.\n" << std::flush;
+    deoxidene::host::Runtime runtime;
+    if (!runtime.initialize(std::move(config))) {
+        std::cerr << "Runtime initialization failed\n";
+        return 1;
+    }
+    const auto result = run(runtime, options->frames);
+    runtime.shutdown();
+    if (options->timings) {
+        print_timings(runtime.timings());
+    }
+    return result;
 }

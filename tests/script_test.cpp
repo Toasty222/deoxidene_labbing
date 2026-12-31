@@ -29,7 +29,8 @@ auto main() -> int {
         }
         const auto expected_frame = ++state.frames;
         const auto before = ++state.total;  // Native change before every script call.
-        const auto status = script.tick(now += 200ms);
+        now += 200ms;
+        const auto status = script.tick({.now = now, .deadline = CounterScript::Clock::now() + 100ms});
         if (status.has_value() != success || script.generation() != generation ||
             state.total != before + delta || state.frames != expected_frame) {
             std::fprintf(stderr, "Unexpected state at frame %llu, generation %u: %s\n",
@@ -54,20 +55,28 @@ auto main() -> int {
             if (++calls === 2) throw Error("second call failed");
         }
     )";
-    // A rejected edit must roll back even a partial write, then run the old code exactly once.
+    // A rejected edit rolls back partial writes. A timeout defers fallback to the next frame.
     if (!frame(initial, true, 1, 1) ||
         !frame(nullptr, true, 1, 2) ||
         !frame("function update(", false, 1, 3) ||
         !frame("const other = 1;", false, 1, 4) ||
         !frame("function update(t) { t[0] = 0n; throw Error('reject'); }", false, 1, 5) ||
-        !frame("function update(t) { t[0] = 5n; for (;;) {} }", false, 1, 6) ||
+        !frame("function update(t) { t[0] = 5n; for (;;) {} }", false, 1, 0) ||
         !frame("function update(t) { t[0] = 1n << 62n; }", false, 1, 7) ||
         !frame("async function update(t) { t[0] = 0n; }", false, 1, 8) ||
         !frame("function update() { new ArrayBuffer(32 * 1024 * 1024); }", false, 1, 9) ||
         !frame(later_failure, true, 2, 7) ||
         !frame(nullptr, false, 2, 0) ||
         !frame(nullptr, true, 2, 0) ||
-        !frame("function update(t) { t[0] -= 2n; }", true, 3, -2)) {
+        !frame("function update(t) { t[0] -= 2n; }", true, 3, -2) ||
+        !frame("while (true) {}", false, 3, 0) ||
+        !frame(nullptr, true, 3, -2)) {
+        return 1;
+    }
+    const auto before = state.total;
+    if (script.tick({.now = now, .deadline = CounterScript::Clock::now()}) || state.total != before ||
+        !frame(nullptr, true, 3, -2)) {
+        std::fputs("An expired budget should skip the update and preserve the active script\n", stderr);
         return 1;
     }
     std::puts("Shared state, reload, rollback, limits and recovery passed");

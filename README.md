@@ -80,6 +80,23 @@ The script must define a synchronous `update(total, frame)` returning `undefined
 
 To try a bounded run, use `./scripts/deoxidene.sh host-js --frames 3`. The unmodified demo finishes at `total=9`. A bounded run exits on script errors. For an offline build, point CMake's `FETCHCONTENT_SOURCE_DIR_QUICKJS_NG` cache variable at an extracted v0.19.0 source directory.
 
+### Measure frame work
+
+Pass `--timings` to print a summary on exit. With the original counter, these runs end at totals of 120 and 360 respectively.
+
+```sh
+./scripts/deoxidene.sh host --frames 120 --timings
+./scripts/deoxidene.sh host-js --frames 120 --js-budget-us 5000 --timings
+```
+
+The host targets 16,667 µs per frame. The script budget defaults to 10,000 µs and accepts 1–16,667 µs. Script loading, updates and fallback share the smaller of that budget and the time remaining in the frame. QuickJS checks the deadline cooperatively. A long native call or file read can still delay the frame.
+
+- `work_avg_us` and `work_max_us` measure active work, excluding startup waits, console output and pacing sleep.
+- `reload_avg_us` measures the native plugin handoff. `native_avg_us` measures the native update. `js_avg_us` and `js_max_us` include script polling and reload. `js_work_share` is a percentage of active work.
+- `frame_overruns` counts frames over 16,667 µs. `js_overruns` counts script phases that reached their deadline. `js_skips` counts frames where native work left no time to start scripting.
+
+See the [runtime lifecycle](docs/ARCHITECTURE.md#runtime-lifecycle) for startup, recovery and shutdown behavior.
+
 ### Run the tests
 
 Run `./scripts/deoxidene.sh test` or `.\scripts\deoxidene.ps1 test` from the repository root. The default suite includes five checks.
@@ -87,10 +104,10 @@ Run `./scripts/deoxidene.sh test` or `.\scripts\deoxidene.ps1 test` from the rep
 - `deoxidene_tests` covers the core, including duplicate pool releases, stale handles and 10,000 generated pool operations.
 - `frame_budget` checks 300 simulated frames after warm-up. Each frame reuses arena storage and a pooled buffer and runs parallel work.
 - `frame_budget_probe` deliberately allocates once in the first measured frame. CTest expects the budget violation.
-- `hot_reload` edits a separate plugin under the build directory. It verifies state continuity across a compile error, a missing entry point, an incompatible ABI and successful swaps.
+- `hot_reload` edits a separate plugin under the build directory. It covers startup, failed and successful replacements, state continuity, shutdown and restart. With QuickJS enabled it also checks native and script overruns.
 - `host_smoke` runs the current sample plugin for three frames.
 
-Run `./scripts/deoxidene.sh test quickjs` for the optional sixth test, `script_counter`. It covers shared state, reload, rollback and execution limits. Use `test quickjs-sanitize` to instrument the interpreter and host with ASan and UBSan.
+Run `./scripts/deoxidene.sh test quickjs` for two more tests. `script_counter` covers shared state, reload, rollback and execution limits. `invalid_script_budget` checks command-line validation. Use `test quickjs-sanitize` to instrument the interpreter and host with ASan and UBSan.
 
 To see the frame checks directly after the debug build, run these commands from the repository root.
 

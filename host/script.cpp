@@ -16,6 +16,10 @@ namespace {
 constexpr std::streamoff kSourceLimit = 1'048'576;
 constexpr std::size_t kHeapLimit = 8'388'608;
 
+auto timeout() -> Status {
+    return Fail(std::string{"Script frame budget exhausted"});
+}
+
 auto total_bytes(DeoxState& state) noexcept -> std::uint8_t* {
     void* storage = &state.total;
     return static_cast<std::uint8_t*>(storage);
@@ -55,7 +59,8 @@ struct CounterScript::Engine {
         return Fail(std::move(text));
     }
 
-    auto load(const std::filesystem::path& file, DeoxState& state) -> Status {
+    auto load(const std::filesystem::path& file, DeoxState& state, Clock::time_point until) -> Status {
+        deadline = until;
         std::ifstream input(file, std::ios::binary | std::ios::ate);
         const std::streamoff size = input.tellg();
         if (size < 0 || size > kSourceLimit) {
@@ -74,7 +79,9 @@ struct CounterScript::Engine {
         JS_SetInterruptHandler(runtime.get(), [](JSContext*, void* opaque) -> int {
             return Clock::now() >= static_cast<Engine*>(opaque)->deadline;
         }, this);
-        deadline = Clock::now() + 50ms;
+        if (Clock::now() >= deadline) {
+            return timeout();
+        }
         context.reset(JS_NewContext(runtime.get()));
         auto* ctx = context.get();
         if (!ctx) {
@@ -100,10 +107,13 @@ struct CounterScript::Engine {
         return {};
     }
 
-    auto update(DeoxState& state) -> Status {
+    auto update(DeoxState& state, Clock::time_point until) -> Status {
+        deadline = until;
+        if (Clock::now() >= deadline) {
+            return timeout();
+        }
         const auto before = state.total;
         auto* ctx = context.get();
-        deadline = Clock::now() + 10ms;
         const auto frame = JS_NewBigUint64(ctx, state.frames);
         if (JS_IsException(frame)) {
             return exception();
@@ -124,6 +134,10 @@ struct CounterScript::Engine {
             status = Fail(std::string{"Invalid counter buffer or total outside the supported range"});
         }
         JS_FreeValue(ctx, result);
+        // Short callbacks and native built-ins may finish without an interrupt check.
+        if (Clock::now() >= deadline) {
+            status = timeout();
+        }
         if (!status) {
             state.total = before;
         }
@@ -136,7 +150,11 @@ CounterScript::CounterScript(DeoxState& state, std::filesystem::path source)
 
 CounterScript::~CounterScript() = default;
 
-auto CounterScript::tick(Clock::time_point now) -> Status {
+auto CounterScript::tick(Window window) -> Status {
+    const auto [now, deadline] = window;
+    if (Clock::now() >= deadline) {
+        return timeout();
+    }
     Status edit{};
     if (now >= next_poll_) {
         next_poll_ = now + 100ms;
@@ -145,9 +163,9 @@ auto CounterScript::tick(Clock::time_point now) -> Status {
         if (seen_ != modified) {
             seen_ = modified;
             auto candidate = make_box<Engine>();
-            edit = error ? Fail(error.message()) : candidate->load(source_, state_);
+            edit = error ? Fail(error.message()) : candidate->load(source_, state_, deadline);
             if (edit) {
-                edit = candidate->update(state_);
+                edit = candidate->update(state_, deadline);
             }
             if (edit) {
                 active_ = std::move(candidate);
@@ -156,8 +174,12 @@ auto CounterScript::tick(Clock::time_point now) -> Status {
             }
         }
     }
+    if (Clock::now() >= deadline) {
+        // Keep the previous engine available for the next frame.
+        return timeout();
+    }
     if (active_) {
-        auto result = active_->update(state_);
+        auto result = active_->update(state_, deadline);
         if (!result) {
             active_.reset();
             return result;

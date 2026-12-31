@@ -5,7 +5,7 @@ Build and modify C++23 code in a deoxidene-based project using the repository's 
 ## Semantic anchors for runtime work
 
 - **[Walking Skeleton](https://llm-coding.github.io/Semantic-Anchors/anchor/walking-skeleton/).** Keep one executable path through the tiers. With the shipped inputs, `host-js --frames 3` exercises the native plugin, JavaScript and host-owned state and ends at `total=9`.
-- **[Design by Contract](https://llm-coding.github.io/Semantic-Anchors/anchor/design-by-contract/).** State who owns each buffer, when a borrow expires and what happens on failure. For the counter, retain the host's stable storage through runtime teardown. Test that a rejected script restores the post-native total and the previous callback runs once.
+- **[Design by Contract](https://llm-coding.github.io/Semantic-Anchors/anchor/design-by-contract/).** State who owns each buffer, when a borrow expires and what happens on failure. For the counter, retain the host's stable storage through runtime teardown. Test that a rejected script restores the post-native total. Run the previous callback once if time remains and defer it to the next frame on timeout.
 - **[Thin Vertical Slice](https://llm-coding.github.io/Semantic-Anchors/anchor/thin-vertical-slice/).** Deliver a user-observable change with its host integration, editable example, failure case and CTest coverage. Try the example in a temporary scaffold when editing files automatically.
 - **[YAGNI](https://llm-coding.github.io/Semantic-Anchors/anchor/yagni/).** Expose only the data a demonstrated feature needs. The counter needs a one-element typed array and a frame number. Defer general binding generators and additional runtimes until a concrete use case requires them.
 
@@ -23,7 +23,7 @@ Build and modify C++23 code in a deoxidene-based project using the repository's 
   - `build [preset]` — configure + build a preset (default `release`).
   - `test [preset]` — build a preset (default `debug`), then run its CTest suite from `tests/` with output on failure. Must exit 0 before a change is done.
   - `tidy` — clang-tidy gate for the core headers. Must return zero project warnings before a change is done.
-  - `host-js [--frames N]` — build and run the optional native and JavaScript counter. Verify changes to scripting with `test quickjs` and `test quickjs-sanitize` in addition to the native checks.
+  - `host-js --frames 120 --timings --js-budget-us 5000` — measure the optional native and JavaScript counter. Verify runtime changes with `test quickjs` and `test quickjs-sanitize` in addition to the native checks.
   - `test-sanitize` — ASan + UBSan build and run. Must exit 0 on the real path before a change is done.
   - `run [preset] [args]` — build then run the example.
   - `bench` — build the `native-perf` preset (LTO, host CPU tuning, benchmarks) and run `deoxidene_bench`. Exits non-zero if the Result and raw parsers disagree.
