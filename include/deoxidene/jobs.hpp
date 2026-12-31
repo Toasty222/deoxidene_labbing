@@ -51,8 +51,7 @@ class JobSystem {
             return;
         }
         chunk = std::max<std::size_t>(chunk, 1);
-        const std::size_t chunks = (count + chunk - 1) / chunk;
-        if (chunks == 1 || threads_.empty()) {
+        if (count <= chunk || threads_.empty()) {
             body(std::size_t{0}, count);
             return;
         }
@@ -64,7 +63,6 @@ class JobSystem {
             .context = std::addressof(body),
             .count = count,
             .chunk = chunk,
-            .chunks_left = chunks,
         };
 
         const std::scoped_lock submit{submit_};
@@ -77,7 +75,8 @@ class JobSystem {
         run_chunks(batch);
 
         std::unique_lock lock{mutex_};
-        done_.wait(lock, [&] { return batch.chunks_left.load() == 0 && batch.active_threads == 0; });
+        // The caller has exhausted the range. Only already active workers can still be running a chunk.
+        done_.wait(lock, [&] { return batch.active_threads == 0; });
         current_ = nullptr;
     }
 
@@ -90,20 +89,17 @@ class JobSystem {
         std::size_t count;
         std::size_t chunk;
         std::atomic<std::size_t> next_begin{0};
-        std::atomic<std::size_t> chunks_left{0};
         std::size_t active_threads = 0;
     };
 
     void run_chunks(Batch& batch) {
-        for (;;) {
-            const std::size_t begin = batch.next_begin.fetch_add(batch.chunk);
-            if (begin >= batch.count) {
-                return;
-            }
-            batch.run(batch.context, begin, std::min(begin + batch.chunk, batch.count));
-            if (batch.chunks_left.fetch_sub(1) == 1) {
-                { const std::scoped_lock lock{mutex_}; }
-                done_.notify_all();
+        auto begin = batch.next_begin.load(std::memory_order_relaxed);
+        while (begin < batch.count) {
+            // Clamp before advancing so even a range ending at SIZE_MAX cannot wrap.
+            const auto end = begin + std::min(batch.chunk, batch.count - begin);
+            if (batch.next_begin.compare_exchange_weak(begin, end, std::memory_order_relaxed)) {
+                batch.run(batch.context, begin, end);
+                begin = end;
             }
         }
     }

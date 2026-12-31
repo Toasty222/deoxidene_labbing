@@ -23,11 +23,14 @@ class Arena {
     template <typename T>
         requires std::is_trivially_destructible_v<T> && (alignof(T) <= alignof(std::max_align_t))
     [[nodiscard]] auto allocate(std::size_t count) -> Result<std::span<T>, ArenaError> {
+        if (count == 0) {
+            return Ok<std::span<T>, ArenaError>({});
+        }
         const std::size_t start = align_up(used_, alignof(T));
-        const std::size_t bytes = count * sizeof(T);
-        if (start > storage_.size() || bytes > storage_.size() - start) {
+        if (start > storage_.size() || count > (storage_.size() - start) / sizeof(T)) {
             return Fail<ArenaError, std::span<T>>(ArenaError::kExhausted);
         }
+        const std::size_t bytes = count * sizeof(T);
         auto* first = static_cast<T*>(resource_.allocate(bytes, alignof(T)));
         std::uninitialized_value_construct_n(first, count);
         used_ = start + bytes;

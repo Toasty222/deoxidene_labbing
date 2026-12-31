@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <limits>
 #include <random>
 #include <vector>
 
@@ -71,6 +72,15 @@ void test_arena() {
     check(again.has_value() && again->data() == small->data(), "arena reuses its storage after reset");
     const auto zeroed = arena.allocate<int>(4);
     check(zeroed.has_value() && (*zeroed)[3] == 0, "arena value-initializes");
+
+    deoxidene::Arena tiny{1};
+    check(tiny.allocate<char>(1).has_value(), "exact fit fills arena");
+    const auto empty = tiny.allocate<char>(0);
+    check(empty && empty->empty() && tiny.used() == 1, "empty allocation works in a full arena");
+    tiny.reset();
+    const auto oversized = tiny.allocate<int>(std::numeric_limits<std::size_t>::max() / sizeof(int) + 1);
+    check(!oversized && oversized.error() == deoxidene::ArenaError::kExhausted && tiny.used() == 0,
+          "arena rejects byte count overflow without consuming storage");
 }
 
 void test_pool() {
@@ -162,6 +172,32 @@ void test_jobs() {
     bool called = false;
     jobs.parallel_for(0, 1, [&called](std::size_t, std::size_t) { called = true; });
     check(!called, "empty range is a no-op");
+
+    constexpr auto maximum = std::numeric_limits<std::size_t>::max();
+    std::atomic<unsigned> calls{};
+    std::atomic<bool> valid{true};
+    jobs.parallel_for(2, maximum, [&](std::size_t begin, std::size_t end) {
+        ++calls;
+        if (begin != 0 || end != 2) {
+            valid = false;
+        }
+    });
+    check(calls == 1 && valid, "oversized chunk covers the range once");
+
+    constexpr auto split = maximum / 2 + 1;
+    std::atomic<unsigned> first{};
+    std::atomic<unsigned> last{};
+    calls = 0;
+    jobs.parallel_for(maximum, split, [&](std::size_t begin, std::size_t end) {
+        ++calls;
+        if (begin == 0 && end == split) {
+            ++first;
+        }
+        if (begin == split && end == maximum) {
+            ++last;
+        }
+    });
+    check(calls == 2 && first == 1 && last == 1, "final partial chunk stops at SIZE_MAX");
 }
 
 }  // namespace

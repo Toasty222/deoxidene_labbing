@@ -1,6 +1,7 @@
 add_executable(deoxidene_tests main.cpp)
 target_link_libraries(deoxidene_tests PRIVATE deoxidene::deoxidene)
 add_test(NAME deoxidene_tests COMMAND deoxidene_tests)
+set_tests_properties(deoxidene_tests PROPERTIES TIMEOUT 30)
 
 # Keep replacement allocation functions out of the library and other tests.
 add_executable(deoxidene_frame_budget frame_budget.cpp allocation_counter.cpp)
