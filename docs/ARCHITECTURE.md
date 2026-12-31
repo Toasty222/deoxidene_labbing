@@ -23,7 +23,7 @@ This document records what deoxidene is built on, why, and what has been measure
 | Toolchain for cross builds | `zig c++` (zig 0.14.1) | Measured | Hello program builds and links for Windows x86-64, macOS arm64, Linux x86-64 and aarch64; not run |
 | Hot reload | Versioned native plugin libraries, reloaded at frame boundaries | Tested on Linux | `hot_reload` and `host_smoke` in CTest |
 | Scripting | Optional QuickJS-NG v0.19.0 | Tested on Linux | `host_smoke` and `script_counter` with the `quickjs` preset |
-| Graphics | Optional SDL3 window, wgpu-native and WGSL | Tested on Linux | `webgpu_pixels` verifies GPU output. The window test exercises resize and Escape. |
+| Graphics | Optional SDL3 window, wgpu-native and WGSL hot reload | Tested on Linux | `webgpu_pixels` verifies GPU output; `webgpu_reload` verifies replacement, rollback and recovery. The window test exercises resize and Escape. |
 | Parallel work | `JobSystem`: fixed worker pool, `parallel_for` with the caller taking part | Tested; speedup measured | Compute-bound kernel, 1M elements: 7.35x on 16 hardware threads, identical output |
 | Memory | `Arena` (frame-scoped bump allocation) and `Pool<T>` (persistent slots); spans across boundaries | Tested | Zero-copy buffer sharing with QuickJS measured. CTest checks the simulated frame allocation budget. |
 
@@ -71,9 +71,11 @@ WebGPU is one API over Vulkan, Metal and Direct3D 12. Shaders are written in WGS
 
 The `webgpu` and `webgpu-js` presets enable `DEOXIDENE_ENABLE_WEBGPU`. CMake finds SDL3 3.2+ and verifies the platform archive for [wgpu-native v29.0.1.1](https://github.com/gfx-rs/wgpu-native/releases/tag/v29.0.1.1) against a pinned SHA-256 digest. The default presets retain their existing dependencies.
 
-With `--window`, initialization creates an SDL window and selects an adapter compatible with its surface. The pipeline loads `shaders/triangle.wgsl` once. Each draw updates a 16-byte uniform with pixel dimensions, rotation and the target's sRGB flag. Every 720 counter units produce a full turn. The offscreen test uses the same pipeline at totals 0 and 360 and checks the resulting pixels.
+With `--window`, initialization creates an SDL window and selects an adapter compatible with its surface. The host owns a fixed uniform binding (`@group(0) @binding(0)`), pipeline layout and fallback render pipeline. Each draw updates a 32-byte uniform with pixel dimensions, rotation, the target's sRGB flag, elapsed seconds (`time`) and padding. Every 720 counter units produce a full turn.
 
-The host reconfigures the surface when the pixel size changes, skips minimized windows and acquisition timeouts, and recreates a lost surface. Device loss ends the run. Compute workloads and shader hot reload remain outside this implementation.
+Every 100 ms, `poll_shader` reads `shaders/triangle.wgsl` (UTF-8, up to 1 MiB) and compares file contents so atomic saves and rapid edits trigger a reload. Candidate shader modules and pipelines compile inside WebGPU validation error scopes before swapping; failures keep the active generation running until a valid edit is saved. `webgpu_pixels` verifies totals 0 and 360 offscreen, and `webgpu_reload` covers replacement, `scene.time`, syntax errors, incompatible bindings, missing entry points, empty/missing files and recovery.
+
+The host reconfigures the surface when the pixel size changes, skips minimized windows and acquisition timeouts, and recreates a lost surface. Device loss ends the run. Compute workloads remain outside this implementation.
 
 Rust is present only as a prebuilt binary in this tier. It is not a build dependency.
 

@@ -86,7 +86,9 @@ To try a bounded run, use `./scripts/deoxidene.sh host-js --frames 3`. The unmod
 
 Run `./scripts/deoxidene.sh host-gpu` for native code alone or `./scripts/deoxidene.sh host-gpu-js` to include JavaScript. On Windows use `.\scripts\deoxidene.ps1` with the same arguments. Both commands pass `--window` to the host.
 
-The triangle turns half a degree per counter unit. Try the live edits above to change its speed, or set the native step to `-1` in the native-only demo to reverse it. Resize the window to check the aspect ratio. Press Escape or close the window to quit. Restart after editing [the WGSL shader](shaders/triangle.wgsl).
+The triangle turns half a degree per counter unit. Try the live edits above to change its speed, or set the native step to `-1` in the native-only demo to reverse it. Resize the window to check the aspect ratio. Press Escape or close the window to quit.
+
+Edit [the WGSL shader](shaders/triangle.wgsl) and save while the host runs to hot-reload it. The top constants switch between `LOOK = 0` (classic), `1` (prism) and `2` (tunnel), and tune `PETALS`, `TWIST`, `SPEED` and `HUE`. Waves animate on a separate `scene.time` clock, so they keep moving even if you freeze the counter. Syntax errors, incompatible bindings, missing entry points, empty or missing files, non-UTF-8 text and files over 1 MiB keep the previous pipeline running until you save a valid edit.
 
 ```sh
 ./scripts/deoxidene.sh host-gpu-js --frames 120 --timings
@@ -123,7 +125,7 @@ Run `./scripts/deoxidene.sh test` or `.\scripts\deoxidene.ps1 test` from the rep
 
 Run `./scripts/deoxidene.sh test quickjs` for two more tests. `script_counter` covers shared state, reload, rollback and execution limits. `invalid_script_budget` checks command-line validation. Use `test quickjs-sanitize` to instrument the interpreter and host with ASan and UBSan.
 
-Run `./scripts/deoxidene.sh test webgpu` or `test webgpu-js` for the additional `webgpu_pixels` test. It needs a WebGPU adapter and reads back two offscreen frames to verify a half turn. After building `webgpu`, run `./build/webgpu/tests/deoxidene_gpu_test --window` on a desktop to check presentation before and after a resize and the Escape key handler.
+Run `./scripts/deoxidene.sh test webgpu` or `test webgpu-js` for two additional tests. Both need a WebGPU adapter. `webgpu_pixels` reads back two offscreen frames to verify a half turn, and `webgpu_reload` checks WGSL replacement, `scene.time`, invalid/incompatible edits, empty/missing files and recovery on a temporary fixture under the build directory. After building `webgpu`, run `./build/webgpu/tests/deoxidene_gpu_test --window` on a desktop to check presentation before and after a resize and the Escape key handler.
 
 To see the frame checks directly after the debug build, run these commands from the repository root.
 

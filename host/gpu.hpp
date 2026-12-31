@@ -1,8 +1,12 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
+#include <optional>
+#include <string>
 #include <type_traits>
 
 #include <webgpu/wgpu.h>
@@ -32,8 +36,10 @@ auto event_callback(void* data) -> Info {
 // Both the SDL surface and the offscreen test use this pipeline.
 class Gpu {
   public:
-    [[nodiscard]] auto initialize(WGPUSurface surface) -> bool;
-    [[nodiscard]] auto draw(WGPUTexture target, std::int64_t total) -> bool;
+    using Clock = std::chrono::steady_clock;
+    [[nodiscard]] auto initialize(WGPUSurface surface, std::filesystem::path shader = {}) -> bool;
+    [[nodiscard]] auto draw(WGPUTexture target, std::int64_t total, Clock::time_point now = Clock::now()) -> bool;
+    [[nodiscard]] auto shader_generation() const -> unsigned { return generation_; }
     [[nodiscard]] auto healthy() const -> bool { return !failed_.load(); }
     [[nodiscard]] auto instance() const -> WGPUInstance { return instance_.get(); }
     [[nodiscard]] auto device() const -> WGPUDevice { return device_.get(); }
@@ -41,16 +47,24 @@ class Gpu {
     [[nodiscard]] auto format() const -> WGPUTextureFormat { return format_; }
 
   private:
-    auto prepare_pipeline() -> bool;
+    auto prepare_bindings() -> bool;
+    auto replace_pipeline(const std::string& source) -> bool;
+    void poll_shader(Clock::time_point now);
+    std::filesystem::path shader_path_;
+    std::optional<std::string> last_attempt_;
+    Clock::time_point started_{};
+    Clock::time_point next_check_{};
+    unsigned generation_{};
     std::atomic_bool failed_{false};
     WGPUTextureFormat format_ = WGPUTextureFormat_RGBA8UnormSrgb;
     Handle<WGPUInstance, wgpuInstanceRelease> instance_{wgpuCreateInstance(nullptr)};
     Handle<WGPUAdapter, wgpuAdapterRelease> adapter_;
     Handle<WGPUDevice, wgpuDeviceRelease> device_;
     Handle<WGPUQueue, wgpuQueueRelease> queue_;
-    Handle<WGPURenderPipeline, wgpuRenderPipelineRelease> pipeline_;
     Handle<WGPUBuffer, wgpuBufferRelease> uniform_;
     Handle<WGPUBindGroup, wgpuBindGroupRelease> group_;
+    Handle<WGPUPipelineLayout, wgpuPipelineLayoutRelease> layout_;
+    Handle<WGPURenderPipeline, wgpuRenderPipelineRelease> pipeline_;
 };
 
 }  // namespace deoxidene::host
