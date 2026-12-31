@@ -16,8 +16,10 @@ Usage:
   deoxidene.ps1 run [preset] [args] Build then run the hello example
   deoxidene.ps1 host [--frames N]   Run the debug host and watch plugins/counter.cpp
   deoxidene.ps1 host-js [--frames N] Run the host with QuickJS-NG and scripts/js/counter.js
-    --timings                        Print the frame timing summary on exit (both hosts)
-    --js-budget-us N                 Script budget in microseconds (host-js only, 1..16667)
+  deoxidene.ps1 host-gpu [--frames N] Open the WebGPU triangle window
+  deoxidene.ps1 host-gpu-js [--frames N] Open the WebGPU window with QuickJS-NG
+    --timings                        Print the frame timing summary on exit
+    --js-budget-us N                 Script budget in microseconds (JavaScript hosts, 1..16667)
   deoxidene.ps1 test [preset]       Build then run the CTest suite (default preset: debug)
   deoxidene.ps1 test-sanitize       Run CTest and hello under the asan-ubsan preset
   deoxidene.ps1 tidy                Run clang-tidy over include/
@@ -31,7 +33,7 @@ function Invoke-New {
     if (-not $Name) { throw "usage: deoxidene.ps1 new <name>" }
     New-Item -ItemType Directory -Force -Path $Name | Out-Null
     foreach ($item in @('CMakeLists.txt','CMakePresets.json','.clang-tidy','include','third_party','tests',
-                         'cmake','host','plugins','examples','scripts','bench')) {
+                         'cmake','host','plugins','examples','scripts','shaders','bench')) {
         Copy-Item -Recurse -Force (Join-Path $RepoRoot $item) $Name
     }
     New-Item -ItemType Directory -Force -Path (Join-Path $Name 'src') | Out-Null
@@ -118,6 +120,16 @@ switch ($Command) {
     'host-js'       {
         Invoke-Build -Preset 'quickjs'
         & (Join-Path $RepoRoot 'build/quickjs/host/deoxidene_host') @Rest
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
+    'host-gpu'      {
+        Invoke-Build -Preset 'webgpu'
+        & (Join-Path $RepoRoot 'build/webgpu/host/deoxidene_host') --window @Rest
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
+    'host-gpu-js'   {
+        Invoke-Build -Preset 'webgpu-js'
+        & (Join-Path $RepoRoot 'build/webgpu-js/host/deoxidene_host') --window @Rest
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
     'test'          { Invoke-Test -Preset (Get-Preset 'debug') }

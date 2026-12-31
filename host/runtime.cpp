@@ -14,6 +14,12 @@ auto Runtime::initialize(RuntimeConfig config) -> Result<void, LifecycleError> {
         return Fail(LifecycleError::invalid_budget);
     }
 #endif
+#ifdef DEOX_HAS_WEBGPU
+    if (config.window && !graphics_.emplace().initialize()) {
+        graphics_.reset();
+        return Fail(LifecycleError::graphics);
+    }
+#endif
     state_ = {};
     timings_ = {};
     generation_ = 0;
@@ -35,6 +41,12 @@ auto Runtime::update() -> Result<Frame, LifecycleError> {
     }
     using Clock = std::chrono::steady_clock;
     Frame frame;
+#ifdef DEOX_HAS_WEBGPU
+    if (graphics_ && graphics_->poll_close()) {
+        frame.close_requested = true;
+        return frame;
+    }
+#endif
     const auto start = Clock::now();
     frame.change = native_->poll();
     if (frame.change == Change::activated) {
@@ -68,11 +80,28 @@ auto Runtime::update() -> Result<Frame, LifecycleError> {
         }
     }
 #endif
+    const auto script_end = end;
+#ifdef DEOX_HAS_WEBGPU
+    if (graphics_) {
+        switch (graphics_->present(state_.total)) {
+            case Present::shown:
+                ++timings_.presented;
+                break;
+            case Present::skipped:
+                ++timings_.skipped;
+                break;
+            case Present::failed:
+                return Fail<LifecycleError, Frame>(LifecycleError::graphics);
+        }
+        end = Clock::now();
+    }
+#endif
     ++timings_.samples;
     timings_.reload += native_start - start;
     timings_.native += native_end - native_start;
-    timings_.script += end - native_end;
-    timings_.peak_script = std::max(timings_.peak_script, end - native_end);
+    timings_.script += script_end - native_end;
+    timings_.render += end - script_end;
+    timings_.peak_script = std::max(timings_.peak_script, script_end - native_end);
     timings_.peak_frame = std::max(timings_.peak_frame, end - start);
     if (end - start > kFramePeriod) {
         ++timings_.frame_overruns;
@@ -85,6 +114,9 @@ void Runtime::shutdown() noexcept {
     script_.reset();
 #endif
     native_.reset();
+#ifdef DEOX_HAS_WEBGPU
+    graphics_.reset();
+#endif
     phase_ = Phase::stopped;
 }
 

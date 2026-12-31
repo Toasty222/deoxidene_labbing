@@ -26,6 +26,18 @@
       }
     },
     {
+      "name": "webgpu",
+      "inherits": "debug",
+      "displayName": "Native host with SDL3 and WebGPU",
+      "cacheVariables": { "DEOXIDENE_ENABLE_WEBGPU": "ON" }
+    },
+    {
+      "name": "webgpu-js",
+      "inherits": "webgpu",
+      "displayName": "Native host with WebGPU and QuickJS-NG",
+      "cacheVariables": { "DEOXIDENE_ENABLE_QUICKJS": "ON" }
+    },
+    {
       "name": "quickjs",
       "inherits": "debug",
       "displayName": "Native debug host with QuickJS-NG",
@@ -142,6 +154,8 @@
     }
   ],
   "buildPresets": [
+    { "name": "webgpu", "configurePreset": "webgpu" },
+    { "name": "webgpu-js", "configurePreset": "webgpu-js" },
     {
       "name": "quickjs",
       "configurePreset": "quickjs"

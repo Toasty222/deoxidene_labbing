@@ -7,6 +7,9 @@
 
 #include "deoxidene/result.hpp"
 #include "reload.hpp"
+#ifdef DEOX_HAS_WEBGPU
+#include "graphics.hpp"
+#endif
 #ifdef DEOX_HAS_QUICKJS
 #include "script.hpp"
 #endif
@@ -18,6 +21,9 @@ inline constexpr std::chrono::microseconds kScriptBudget{10'000};
 
 struct RuntimeConfig {
     PluginBuild plugin;
+#ifdef DEOX_HAS_WEBGPU
+    bool window = false;
+#endif
 #ifdef DEOX_HAS_QUICKJS
     std::filesystem::path script{};
     std::chrono::microseconds script_budget = kScriptBudget;
@@ -25,9 +31,10 @@ struct RuntimeConfig {
 };
 
 enum class Phase { stopped, waiting, running };
-enum class LifecycleError { already_started, stopped, invalid_budget };
+enum class LifecycleError { already_started, stopped, invalid_budget, graphics };
 
 struct Frame {
+    bool close_requested = false;
     Change change = Change::none;
     bool script_changed = false;
     std::optional<std::string> script_error;
@@ -39,6 +46,9 @@ struct Timings {
     Duration reload{};
     Duration native{};
     Duration script{};
+    Duration render{};
+    std::uint64_t presented{};
+    std::uint64_t skipped{};
     Duration peak_script{};
     Duration peak_frame{};
     std::uint64_t script_overruns{};
@@ -65,6 +75,9 @@ class Runtime {
     Timings timings_{};
     unsigned generation_{};
     unsigned script_generation_{};
+#ifdef DEOX_HAS_WEBGPU
+    std::optional<Graphics> graphics_;
+#endif
     std::optional<Reload> native_;
 #ifdef DEOX_HAS_QUICKJS
     std::optional<CounterScript> script_;

@@ -24,6 +24,7 @@ Build and modify C++23 code in a deoxidene-based project using the repository's 
   - `test [preset]` — build a preset (default `debug`), then run its CTest suite from `tests/` with output on failure. Must exit 0 before a change is done.
   - `tidy` — clang-tidy gate for the core headers. Must return zero project warnings before a change is done.
   - `host-js --frames 120 --timings --js-budget-us 5000` — measure the optional native and JavaScript counter. Verify runtime changes with `test quickjs` and `test quickjs-sanitize` in addition to the native checks.
+  - `test webgpu` and `test webgpu-js` — verify the rendered pixels on a machine with SDL3 development files and a WebGPU adapter. On a desktop, `host-gpu-js --frames 120 --timings` extends the Walking Skeleton through presentation. Check for `total=360` with the shipped inputs and inspect the presented and skipped counts.
   - `test-sanitize` — ASan + UBSan build and run. Must exit 0 on the real path before a change is done.
   - `run [preset] [args]` — build then run the example.
   - `bench` — build the `native-perf` preset (LTO, host CPU tuning, benchmarks) and run `deoxidene_bench`. Exits non-zero if the Result and raw parsers disagree.

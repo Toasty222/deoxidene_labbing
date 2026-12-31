@@ -42,6 +42,9 @@ auto reason(Change change) -> const char* {
 struct Options {
     std::uint64_t frames{};
     bool timings{};
+#ifdef DEOX_HAS_WEBGPU
+    bool window{};
+#endif
     std::chrono::microseconds budget = deoxidene::host::kScriptBudget;
 };
 
@@ -50,6 +53,12 @@ auto parse_options(std::span<char*> args) -> std::optional<Options> {
     while (!args.empty()) {
         const std::string_view flag{args.front()};
         args = args.subspan(1);
+#ifdef DEOX_HAS_WEBGPU
+        if (flag == "--window") {
+            options.window = true;
+            continue;
+        }
+#endif
         if (flag == "--timings") {
             options.timings = true;
             continue;
@@ -78,7 +87,7 @@ auto parse_options(std::span<char*> args) -> std::optional<Options> {
 void print_timings(const deoxidene::host::Timings& stats) {
     const auto us = [](auto duration) { return std::chrono::duration<double, std::micro>{duration}.count(); };
     const double samples = stats.samples ? static_cast<double>(stats.samples) : 1.0;
-    const auto work = stats.reload + stats.native + stats.script;
+    const auto work = stats.reload + stats.native + stats.script + stats.render;
     const double share = us(work) > 0 ? 100.0 * us(stats.script) / us(work) : 0;
     std::cout << std::fixed << std::setprecision(2)
               << "frames=" << stats.samples << " work_avg_us=" << us(work) / samples
@@ -87,6 +96,10 @@ void print_timings(const deoxidene::host::Timings& stats) {
               << " js_avg_us=" << us(stats.script) / samples << " js_max_us=" << us(stats.peak_script)
               << " js_work_share=" << share << "% js_overruns=" << stats.script_overruns
               << " js_skips=" << stats.script_skips << '\n';
+    if (stats.presented || stats.skipped) {
+        std::cout << "render_avg_us=" << us(stats.render) / samples << " presented=" << stats.presented
+                  << " skipped=" << stats.skipped << '\n';
+    }
 }
 
 auto run(deoxidene::host::Runtime& runtime, std::uint64_t limit) -> int {
@@ -96,8 +109,12 @@ auto run(deoxidene::host::Runtime& runtime, std::uint64_t limit) -> int {
         const auto previous = state.total;
         const auto frame = runtime.update();
         if (!frame) {
-            std::cerr << "Cannot update a stopped runtime\n";
+            std::cerr << (frame.error() == deoxidene::host::LifecycleError::graphics ?
+                          "WebGPU presentation failed\n" : "Cannot update a stopped runtime\n");
             return 1;
+        }
+        if (frame->close_requested) {
+            break;
         }
         if (frame->change != Change::none && frame->change != Change::activated) {
             std::cerr << reason(frame->change)
@@ -134,6 +151,9 @@ auto main(int argc, char** argv) -> int {
     const auto options = parse_options(std::span{argv, static_cast<std::size_t>(argc)}.subspan(1));
     if (!options) {
         std::cerr << "Usage: deoxidene_host [--frames N] [--timings]"
+#ifdef DEOX_HAS_WEBGPU
+                     " [--window]"
+#endif
 #ifdef DEOX_SCRIPT
                    " [--js-budget-us 1..16667]"
 #endif
@@ -143,6 +163,9 @@ auto main(int argc, char** argv) -> int {
     std::signal(SIGINT, [](int) { stop_flag().test_and_set(); });
     deoxidene::host::RuntimeConfig config{
         .plugin = {.source = DEOX_SOURCE, .target = DEOX_TARGET, .module = DEOX_MODULE}};
+#ifdef DEOX_HAS_WEBGPU
+    config.window = options->window;
+#endif
 #ifdef DEOX_SCRIPT
     config.script = DEOX_SCRIPT;
     config.script_budget = options->budget;

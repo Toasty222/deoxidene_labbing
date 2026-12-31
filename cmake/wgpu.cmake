@@ -1,0 +1,55 @@
+include(FetchContent)
+
+# Digests from the immutable gfx-rs/wgpu-native v29.0.1.1 release.
+set(wgpu_linux_x86_64 95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a)
+set(wgpu_linux_aarch64 015fcdf1dbae82e614a783cc38017e5399ae0927a889fe9b69c9b664bc61b47a)
+set(wgpu_macos_x86_64 8e2f7378548ddd0e2cf21e7d864dda46e953f0af724855a33778b85ead206d41)
+set(wgpu_macos_aarch64 a5797a37b1adf720bcd5dcffb291edbbd5b7b14be0a3874c28e6393a655a7a3e)
+set(wgpu_windows_x86_64_msvc 7e67d7445c42aeb85e30f88930fd8d7d83ee769e3390aeb1ada75ebf3cf78132)
+set(wgpu_windows_aarch64_msvc 4a876421a8c1e5fe72f849b3722214280fe485cb1c56f77f8b0c82414be5b29f)
+set(wgpu_windows_x86_64_gnu d471e3614733c1d4ddd61bfd19868356477d0d37bf531bf8c6cb64a7f579bd2a)
+
+string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" arch)
+if(arch MATCHES "^(amd64|x64)$")
+    set(arch x86_64)
+elseif(arch STREQUAL "arm64")
+    set(arch aarch64)
+endif()
+if(WIN32)
+    if(MSVC)
+        set(platform windows-${arch}-msvc)
+    else()
+        set(platform windows-${arch}-gnu)
+    endif()
+elseif(APPLE)
+    set(platform macos-${arch})
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(platform linux-${arch})
+endif()
+string(REPLACE "-" "_" key "${platform}")
+if(NOT DEFINED wgpu_${key})
+    message(FATAL_ERROR "No pinned wgpu-native build for ${CMAKE_SYSTEM_NAME} ${arch}")
+endif()
+
+FetchContent_Declare(wgpu_native
+    URL "https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-${platform}-release.zip"
+    URL_HASH "SHA256=${wgpu_${key}}")
+FetchContent_MakeAvailable(wgpu_native)
+add_library(wgpu_native SHARED IMPORTED GLOBAL)
+set_target_properties(wgpu_native PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "${wgpu_native_SOURCE_DIR}/include")
+if(WIN32)
+    file(GLOB dll "${wgpu_native_SOURCE_DIR}/lib/*wgpu_native.dll")
+    file(GLOB implib "${wgpu_native_SOURCE_DIR}/lib/*wgpu_native.dll.lib" "${wgpu_native_SOURCE_DIR}/lib/*wgpu_native.dll.a")
+    set_target_properties(wgpu_native PROPERTIES IMPORTED_LOCATION "${dll}" IMPORTED_IMPLIB "${implib}")
+else()
+    set_target_properties(wgpu_native PROPERTIES IMPORTED_NO_SONAME TRUE
+        IMPORTED_LOCATION "${wgpu_native_SOURCE_DIR}/lib/libwgpu_native${CMAKE_SHARED_LIBRARY_SUFFIX}")
+endif()
+
+function(deoxidene_copy_graphics_dlls target)
+    if(WIN32)
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_RUNTIME_DLLS:${target}> $<TARGET_FILE_DIR:${target}>
+            COMMAND_EXPAND_LISTS)
+    endif()
+endfunction()

@@ -20,7 +20,7 @@ The architecture decisions, the execution tiers (native hot-reload plugins, Quic
 
 ## Requirements
 
-Three tools, on every OS:
+The default build uses three tools on every OS.
 
 - CMake 3.25 or newer
 - Ninja
@@ -30,7 +30,9 @@ Install Ninja with `winget install Ninja-build.Ninja` on Windows, `brew install 
 
 The default build needs no package manager or network access. The optional JavaScript host also needs a C11 compiler. On first configure, its preset downloads [QuickJS-NG v0.19.0](https://github.com/quickjs-ng/quickjs/releases/tag/v0.19.0) and verifies the pinned SHA-256 digest.
 
-Verified here: GCC 15.2 on Linux. Windows (MSVC) and macOS (Apple Clang) run in CI, which has not run yet for this change.
+The optional graphics presets require SDL3 development files (3.2 or newer with a CMake package), a compatible graphics driver and a display for windowed runs. On first configure, CMake downloads the platform archive for [wgpu-native v29.0.1.1](https://github.com/gfx-rs/wgpu-native/releases/tag/v29.0.1.1) and checks its SHA-256 digest. For offline use, set `FETCHCONTENT_SOURCE_DIR_WGPU_NATIVE` to the extracted directory containing `include/` and `lib/`.
+
+The graphics presets were tested on Linux x86-64 with GCC 16.2.1. Windows and macOS verification is pending.
 
 ## Quickstart
 
@@ -52,7 +54,7 @@ cmake --build build/debug
 ctest --test-dir build/debug --output-on-failure
 ```
 
-The optional wrappers are `scripts/deoxidene.sh` on Linux and macOS and `scripts/deoxidene.ps1` on Windows. They run `new`, `build`, `run`, `host`, `host-js`, `test`, `test-sanitize`, `tidy`, `bench` and `pgo`.
+The optional wrappers are `scripts/deoxidene.sh` on Linux and macOS and `scripts/deoxidene.ps1` on Windows. They run `new`, `build`, `run`, `host`, `host-js`, `host-gpu`, `host-gpu-js`, `test`, `test-sanitize`, `tidy`, `bench` and `pgo`.
 
 ```powershell
 .\scripts\deoxidene.ps1 run
@@ -79,6 +81,18 @@ Run `./scripts/deoxidene.sh host-js` or `.\scripts\deoxidene.ps1 host-js`. The n
 The script must define a synchronous `update(total, frame)` returning `undefined`. Only `total[0]` is writable host memory. Use BigInt literals such as `2n` because the view is a `BigInt64Array`. The frame number is a BigInt passed by value. See the [script contract](docs/ARCHITECTURE.md#counter-script-contract) for limits and failure handling.
 
 To try a bounded run, use `./scripts/deoxidene.sh host-js --frames 3`. The unmodified demo finishes at `total=9`. A bounded run exits on script errors. For an offline build, point CMake's `FETCHCONTENT_SOURCE_DIR_QUICKJS_NG` cache variable at an extracted v0.19.0 source directory.
+
+### Drive a WebGPU triangle with the counter
+
+Run `./scripts/deoxidene.sh host-gpu` for native code alone or `./scripts/deoxidene.sh host-gpu-js` to include JavaScript. On Windows use `.\scripts\deoxidene.ps1` with the same arguments. Both commands pass `--window` to the host.
+
+The triangle turns half a degree per counter unit. Try the live edits above to change its speed, or set the native step to `-1` in the native-only demo to reverse it. Resize the window to check the aspect ratio. Press Escape or close the window to quit. Restart after editing [the WGSL shader](shaders/triangle.wgsl).
+
+```sh
+./scripts/deoxidene.sh host-gpu-js --frames 120 --timings
+```
+
+With the original files, expect `total=360` after 120 frames. The host reports `presented` and `skipped` separately because updates continue while minimized. `render_avg_us` measures CPU time spent submitting and presenting each frame, including waits. GPU execution time is unmeasured.
 
 ### Measure frame work
 
@@ -108,6 +122,8 @@ Run `./scripts/deoxidene.sh test` or `.\scripts\deoxidene.ps1 test` from the rep
 - `host_smoke` runs the current sample plugin for three frames.
 
 Run `./scripts/deoxidene.sh test quickjs` for two more tests. `script_counter` covers shared state, reload, rollback and execution limits. `invalid_script_budget` checks command-line validation. Use `test quickjs-sanitize` to instrument the interpreter and host with ASan and UBSan.
+
+Run `./scripts/deoxidene.sh test webgpu` or `test webgpu-js` for the additional `webgpu_pixels` test. It needs a WebGPU adapter and reads back two offscreen frames to verify a half turn. After building `webgpu`, run `./build/webgpu/tests/deoxidene_gpu_test --window` on a desktop to check presentation before and after a resize and the Escape key handler.
 
 To see the frame checks directly after the debug build, run these commands from the repository root.
 

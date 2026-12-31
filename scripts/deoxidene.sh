@@ -14,8 +14,10 @@ Usage:
   deoxidene.sh run [preset] [args] Build then run the hello example
   deoxidene.sh host [--frames N]   Run the debug host and watch plugins/counter.cpp
   deoxidene.sh host-js [--frames N] Run the host with QuickJS-NG and scripts/js/counter.js
-    --timings                       Print the frame timing summary on exit (both hosts)
-    --js-budget-us N                Script budget in microseconds (host-js only, 1..16667)
+  deoxidene.sh host-gpu [--frames N] Open the WebGPU triangle window
+  deoxidene.sh host-gpu-js [--frames N] Open the WebGPU window with QuickJS-NG
+    --timings                       Print the frame timing summary on exit
+    --js-budget-us N                Script budget in microseconds (JavaScript hosts, 1..16667)
   deoxidene.sh test [preset]       Build then run the CTest suite (default preset: debug)
   deoxidene.sh test-sanitize       Run CTest and hello under the asan-ubsan preset
   deoxidene.sh tidy                Run clang-tidy over include/
@@ -27,7 +29,7 @@ EOF
 cmd_new() {
     local name="${1:?usage: deoxidene.sh new <name>}"
     mkdir -p "$name"
-    cp -r "$REPO_ROOT"/{CMakeLists.txt,CMakePresets.json,.clang-tidy,include,third_party,tests,cmake,host,plugins,examples,scripts,bench} "$name"/
+    cp -r "$REPO_ROOT"/{CMakeLists.txt,CMakePresets.json,.clang-tidy,include,third_party,tests,cmake,host,plugins,examples,scripts,shaders,bench} "$name"/
     mkdir -p "$name/src"
     echo "Scaffolded $name from deoxidene template."
 }
@@ -84,6 +86,8 @@ case "${1:-}" in
     run) shift; cmd_run "$@" ;;
     host) shift; cmd_build debug; exec "$REPO_ROOT/build/debug/host/deoxidene_host" "$@" ;;
     host-js) shift; cmd_build quickjs; exec "$REPO_ROOT/build/quickjs/host/deoxidene_host" "$@" ;;
+    host-gpu) shift; cmd_build webgpu; exec "$REPO_ROOT/build/webgpu/host/deoxidene_host" --window "$@" ;;
+    host-gpu-js) shift; cmd_build webgpu-js; exec "$REPO_ROOT/build/webgpu-js/host/deoxidene_host" --window "$@" ;;
     test) shift; cmd_test "$@" ;;
     test-sanitize) cmd_test_sanitize ;;
     tidy) cmd_tidy ;;

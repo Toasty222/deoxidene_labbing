@@ -23,18 +23,19 @@ This document records what deoxidene is built on, why, and what has been measure
 | Toolchain for cross builds | `zig c++` (zig 0.14.1) | Measured | Hello program builds and links for Windows x86-64, macOS arm64, Linux x86-64 and aarch64; not run |
 | Hot reload | Versioned native plugin libraries, reloaded at frame boundaries | Tested on Linux | `hot_reload` and `host_smoke` in CTest |
 | Scripting | Optional QuickJS-NG v0.19.0 | Tested on Linux | `host_smoke` and `script_counter` with the `quickjs` preset |
-| GPU compute and graphics | WebGPU through the `webgpu.h` C API, shaders in WGSL, with wgpu-native binaries | Checked | Release assets listed below; not yet integrated |
+| Graphics | Optional SDL3 window, wgpu-native and WGSL | Tested on Linux | `webgpu_pixels` verifies GPU output. The window test exercises resize and Escape. |
 | Parallel work | `JobSystem`: fixed worker pool, `parallel_for` with the caller taking part | Tested; speedup measured | Compute-bound kernel, 1M elements: 7.35x on 16 hardware threads, identical output |
 | Memory | `Arena` (frame-scoped bump allocation) and `Pool<T>` (persistent slots); spans across boundaries | Tested | Zero-copy buffer sharing with QuickJS measured. CTest checks the simulated frame allocation budget. |
 
 ## Runtime lifecycle
 
-`host/runtime.cpp` owns the state, native loader, optional script engine and cumulative timing statistics. The console driver owns argument parsing, output, the stop signal and frame pacing.
+`host/runtime.cpp` owns the state, native loader, optional script engine, optional window and cumulative timing statistics. The command-line driver owns argument parsing, output, the stop signal and frame pacing.
 
 1. **Initialize.** From `stopped`, `initialize` resets state and timing counters, starts the native build worker and enters `waiting`. Repeated initialization fails. Polls before the first valid plugin arrives advance neither the frame count nor timing samples.
-2. **Reload.** At the start of each `update`, the frame thread checks for a prepared module without waiting on the worker. A successful handoff enters `running`. Rejected replacements preserve the previous generation.
+2. **Reload.** At the start of each `update`, the frame thread processes window events if enabled. A close request returns before advancing the simulation. The thread then checks for a prepared module without waiting on the worker. A successful handoff enters `running`. Rejected replacements preserve the previous generation.
 3. **Update.** Advance the frame number once, invoke the native callback and use the remaining frame time for optional script work. The runtime records elapsed time using a steady clock. Console output, pacing sleep and background compilation fall outside the measured interval.
-4. **Shut down.** `shutdown` releases JavaScript views, joins the build worker and releases modules. An in-progress compiler invocation can delay shutdown. State and statistics remain readable until the next initialization. Repeated shutdown is harmless. Updates while stopped return `LifecycleError::stopped`.
+4. **Render.** Windowed runs send the final total to the renderer. A skipped presentation preserves the update. A fatal graphics error returns `LifecycleError::graphics`. Render timings include surface acquisition and presentation waits on the host thread.
+5. **Shut down.** `shutdown` releases JavaScript views, joins the build worker, releases modules and tears down the graphics resources before closing the window. An in-progress compiler invocation can delay shutdown. State and statistics remain readable until the next initialization. Repeated shutdown is harmless. Updates while stopped return `LifecycleError::stopped`.
 
 ## Execution tiers
 
@@ -68,7 +69,11 @@ The `quickjs` preset enables `DEOXIDENE_ENABLE_QUICKJS`. Only the host runtime a
 
 WebGPU is one API over Vulkan, Metal and Direct3D 12. Shaders are written in WGSL. The `webgpu.h` C API is reached through **wgpu-native**.
 
-**Checked:** the wgpu-native v29.0.1.1 release lists prebuilt archives for Linux (x86-64, aarch64), macOS (x86-64, aarch64), and Windows (x86-64 and aarch64, both MSVC and GNU). Nothing has been downloaded or linked yet. Dawn is the other candidate, but it publishes nightly builds only.
+The `webgpu` and `webgpu-js` presets enable `DEOXIDENE_ENABLE_WEBGPU`. CMake finds SDL3 3.2+ and verifies the platform archive for [wgpu-native v29.0.1.1](https://github.com/gfx-rs/wgpu-native/releases/tag/v29.0.1.1) against a pinned SHA-256 digest. The default presets retain their existing dependencies.
+
+With `--window`, initialization creates an SDL window and selects an adapter compatible with its surface. The pipeline loads `shaders/triangle.wgsl` once. Each draw updates a 16-byte uniform with pixel dimensions, rotation and the target's sRGB flag. Every 720 counter units produce a full turn. The offscreen test uses the same pipeline at totals 0 and 360 and checks the resulting pixels.
+
+The host reconfigures the surface when the pixel size changes, skips minimized windows and acquisition timeouts, and recreates a lost surface. Device loss ends the run. Compute workloads and shader hot reload remain outside this implementation.
 
 Rust is present only as a prebuilt binary in this tier. It is not a build dependency.
 
@@ -91,7 +96,7 @@ Rust is present only as a prebuilt binary in this tier. It is not a build depend
 2. **Build.** The worker invokes CMake for the plugin target in the current build tree. Compiler diagnostics go to the terminal. The existing `parallel_for` waits for a batch to finish, so the host uses a separate worker for compilation.
 3. **Load.** The worker copies the module to a process- and generation-specific filename and loads it with `dlopen` or `LoadLibraryW`. It validates the exported `deox_plugin_api` function, API pointer, ABI version and update callback before publishing the candidate.
 4. **Swap.** The frame thread tries to lock the exchange slot between updates. If it is busy, the active plugin continues. On success, the worker receives the retired module for unloading and file removal. A failed build or rejected module leaves the current callback in place.
-5. **Preserve state.** The console host owns `DeoxState` for the entire run. Plugins borrow it only during `update` and must finish all work before returning. Bump `kDeoxAbi` for layout or signature changes and restart the host. State migration is outside this first version.
+5. **Preserve state.** The runtime owns `DeoxState` for the entire run. Plugins borrow it only during `update` and must finish all work before returning. Bump `kDeoxAbi` for layout or signature changes and restart the host. State migration is outside this first version.
 
 The development host assumes trusted plugins. Loading a native library may execute its initializers before the ABI check. The frame allocation test measures a separate simulation. Watching, building and loading modules may allocate on the worker.
 
@@ -126,7 +131,7 @@ The historical spike built on the frame thread. Its timings describe that protot
 - **Not built yet.** Work-stealing (added only if profiling shows the shared queue is the bottleneck), and a fork-join graph per frame where tasks depend on each other.
 - **SIMD (planned).** Start with the compiler's auto-vectorization over structure-of-arrays layouts, which needs no dependency. Google Highway is the candidate for hand-written kernels, as an opt-in module. Not yet evaluated here.
 - **Serial and parallel sharing.** Both use the same spans and arenas, so a job reads and writes the buffer that the serial code produced, without a copy.
-- **GPU sharing.** Compute and graphics read the same staging and storage buffers through WebGPU.
+- **GPU sharing (planned).** Compute and graphics will read the same staging and storage buffers through WebGPU.
 - **Cluster work.** Not in the core. An optional MPI module is the path if it is needed.
 
 ## Repository layout (target)
@@ -138,15 +143,14 @@ third_party/tl/      vendored tl::expected (CC0), fallback only
 tests/               CTest suite
 bench/               benchmarks
 examples/hello/      smallest program
-host/                console host, plugin ABI and reload worker
+host/                runtime, plugin ABI, reload worker, scripting and graphics
+shaders/             WGSL for the counter demo
 plugins/             editable native counter plugin
 docs/                this document and the spike sources under docs/spikes/
 scripts/             convenience wrappers around the CMake presets
 scripts/js/          optional JavaScript counter
 skill/deoxidene/     agent instructions
 ```
-
-Planned work includes a window loop and `shaders/` (Tier 2).
 
 ## What is verified and what is not
 
@@ -160,13 +164,15 @@ Verified on Linux x86-64 (GCC 15.2):
 
 On Linux x86-64 with GCC 16.2.1, the core tests, frame budget checks and native reload tests passed under `debug`, `release`, `asan-ubsan` and `tsan`.
 
+The `webgpu` and `webgpu-js` suites passed on Linux x86-64 with a GeForce GTX 1660 Ti. Presentation, resize and Escape were exercised on Wayland and X11. A windowed run also exercised native and script replacement and script rollback.
+
 Not verified:
 
 - Windows (MSVC and MinGW) and macOS **builds and runs of the library and tests**. CI has not run.
 - The scripts on Windows (`scripts/deoxidene.ps1`), since no PowerShell is installed here.
 - Hot reload on Windows and macOS.
 - QuickJS-NG cross builds. The `quickjs` and `quickjs-sanitize` suites were run on Linux x86-64 with GCC 16.2.1.
-- wgpu-native: the release assets are listed, but nothing has been downloaded or linked.
+- WebGPU on Windows, macOS and Linux arm64.
 
 An earlier build directory kept a vcpkg toolchain in its CMake cache, although the presets no longer name one. The directories were removed and configured from scratch; the debug configure now shows no toolchain.
 
