@@ -124,11 +124,11 @@ function Invoke-Studio {
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         return
     }
-    $Files = @(
-        (Join-Path $RepoRoot 'shaders/triangle.wgsl'),
-        (Join-Path $RepoRoot 'scripts/js/counter.js'),
-        (Join-Path $RepoRoot 'plugins/counter.cpp')
-    )
+    $TriangleFile = Join-Path $RepoRoot 'shaders/triangle.wgsl'
+    $ComputeFile = Join-Path $RepoRoot 'shaders/compute.wgsl'
+    $ScriptFile = Join-Path $RepoRoot 'scripts/js/counter.js'
+    $PluginFile = Join-Path $RepoRoot 'plugins/counter.cpp'
+    $Files = @($TriangleFile, $ComputeFile, $ScriptFile, $PluginFile)
     $LogFile = Join-Path $RepoRoot 'build/studio.log'
     $ErrFile = Join-Path $RepoRoot 'build/studio.err.log'
     $Proc = Start-Process -FilePath $HostExe -ArgumentList (@('--window', '--timings') + $HostArgs) `
@@ -141,7 +141,12 @@ function Invoke-Studio {
         $EditorName = [System.IO.Path]::GetFileNameWithoutExtension($Editor).ToLowerInvariant()
         Write-Host "Deoxidene Studio running (pid $($Proc.Id)). Logs: $LogFile"
         if ($EditorName -in @('vim', 'nvim', 'gvim')) {
-            & $Editor -O @Files
+            & $Editor -O $TriangleFile $PluginFile `
+                -c "split $ComputeFile" `
+                -c 'wincmd l' `
+                -c "split $ScriptFile" `
+                -c 'wincmd h' `
+                -c 'wincmd k'
         } else {
             & $Editor @Files
         }

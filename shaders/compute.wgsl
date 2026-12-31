@@ -1,0 +1,38 @@
+// Live-editable GPU compute pass. Save while Deoxidene Studio or host-gpu is running.
+// Writes 64 particles (vec4f: xy = position, z = hue phase, w = brightness)
+// into a shared storage buffer read directly by shaders/triangle.wgsl.
+const ORBIT_RADIUS = 0.62;
+const ORBIT_SPEED = 0.45;
+const SPREAD = 0.16;
+
+struct Scene {
+    size: vec2f,
+    angle: f32,
+    srgb: f32,
+    time: f32,      // Seconds since startup, independent of the counter.
+    delta: f32,     // Combined C++ + JS step this frame, clamped to [-64, 64].
+    pointer: vec2f, // Pointer in centered, aspect-scaled units (0, 0 when unused).
+}
+
+@group(0) @binding(0) var<uniform> scene: Scene;
+@group(0) @binding(1) var<storage, read_write> particles: array<vec4f>;
+
+@compute @workgroup_size(64)
+fn compute_main(@builtin(global_invocation_id) id: vec3u) {
+    let i = id.x;
+    if (i >= arrayLength(&particles)) {
+        return;
+    }
+    let count = f32(arrayLength(&particles));
+    let frac = f32(i) / count;
+    let energy = min(abs(scene.delta) / 12.0, 1.0);
+    let spin = scene.time * ORBIT_SPEED + scene.angle * 0.35;
+    let theta = frac * 6.2831853 + spin;
+    let wave = sin(frac * 18.849556 + scene.time * 2.1 + energy * 3.0);
+    let radius = ORBIT_RADIUS + (SPREAD + 0.08 * energy) * wave;
+    let anchor = scene.pointer * 0.25;
+    let pos = anchor + vec2f(cos(theta), sin(theta)) * radius;
+    let phase = frac + scene.time * 0.12 + 0.15 * energy;
+    let brightness = 0.65 + 0.35 * (0.5 + 0.5 * wave) + 0.35 * energy;
+    particles[i] = vec4f(pos, phase, brightness);
+}

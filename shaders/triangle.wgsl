@@ -4,6 +4,7 @@ const PETALS = 9.0;     // Try 4.0 or 17.0. Use whole numbers for a seamless cir
 const TWIST = 2.4;      // Negative values reverse the spiral.
 const SPEED = 0.65;     // Set to 0.0 to pause the waves.
 const HUE = 0.0;        // Palette offset in turns, e.g. 0.33.
+const SHOW_PARTICLES = true; // Draw particles written by shaders/compute.wgsl.
 
 struct Scene {
     size: vec2f,
@@ -14,6 +15,7 @@ struct Scene {
     pointer: vec2f,    // Pointer in centered, aspect-scaled units (0, 0 when unused).
 }
 @group(0) @binding(0) var<uniform> scene: Scene;
+@group(0) @binding(1) var<storage, read> particles: array<vec4f>;
 
 struct Vertex {
     @builtin(position) position: vec4f,
@@ -66,6 +68,17 @@ fn tunnel(uv: vec2f, t: f32, energy: f32, pointer: vec2f) -> vec3f {
     return (tint * (0.13 + 0.6 * edge + beam) + 0.5 * beam * beam) * smoothstep(0.035, 0.26, r);
 }
 
+fn particle_glow(uv: vec2f) -> vec3f {
+    var sum = vec3f(0.0);
+    let count = arrayLength(&particles);
+    for (var i = 0u; i < count; i++) {
+        let pt = particles[i];
+        let d = uv - pt.xy;
+        sum += spectrum(pt.z) * (0.045 * pt.w) * exp(-220.0 * dot(d, d));
+    }
+    return sum;
+}
+
 @vertex
 fn vertex_main(@builtin(vertex_index) index: u32) -> Vertex {
     // One full-screen background triangle, followed by the rotating triangle.
@@ -93,6 +106,9 @@ fn fragment_main(in: Vertex) -> @location(0) vec4f {
     var color = vec3f(0.026, 0.040, 0.085);
     if (LOOK == 2) {
         color += tunnel(uv, t, energy, scene.pointer);
+        if (SHOW_PARTICLES) {
+            color += particle_glow(uv);
+        }
     } else if (dot(in.weights, vec3f(1)) < 0.5) {
         let dotDistance = length((fract(offset / 32.0 + 0.5) - 0.5) * 32.0);
         color += 0.085 * (1.0 - smoothstep(0.3, 1.35, dotDistance));
@@ -107,6 +123,9 @@ fn fragment_main(in: Vertex) -> @location(0) vec4f {
         }
         if (LOOK == 1) {
             color += prism(uv, t, energy, scene.pointer);
+        }
+        if (SHOW_PARTICLES) {
+            color += particle_glow(uv);
         }
     } else {
         let w = in.weights;

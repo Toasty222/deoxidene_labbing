@@ -198,7 +198,8 @@ void Graphics::set_status(unsigned native_gen, std::optional<unsigned> script_ge
     if (script_gen) {
         title += " · JS g" + std::to_string(*script_gen);
     }
-    title += " · WGSL g" + std::to_string(window_->gpu.shader_generation()) + "  |  Esc: quit";
+    title += " · WGSL g" + std::to_string(window_->gpu.shader_generation()) +
+             " · CS g" + std::to_string(window_->gpu.compute_generation()) + "  |  Esc: quit";
     if (title != window_->last_title) {
         SDL_SetWindowTitle(window_->window.get(), title.c_str());
         window_->last_title = std::move(title);

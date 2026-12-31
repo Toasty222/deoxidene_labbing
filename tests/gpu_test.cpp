@@ -1,5 +1,8 @@
+#include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -123,11 +126,101 @@ constexpr std::string_view red = R"(
     }
 )";
 
-auto save(std::string_view source) -> bool {
-    std::ofstream file{fixture, std::ios::binary};
+auto save_to(const std::filesystem::path& path, std::string_view source) -> bool {
+    std::ofstream file{path, std::ios::binary};
     file << source;
     file.close();
     return file.good();
+}
+
+auto save(std::string_view source) -> bool {
+    return save_to(fixture, source);
+}
+
+const std::filesystem::path compute_fixture{"compute-fixture.wgsl"};
+constexpr std::string_view compute_v1 = R"(
+    struct Scene { size: vec2f, angle: f32, srgb: f32, time: f32, delta: f32, pointer: vec2f }
+    @group(0) @binding(0) var<uniform> scene: Scene;
+    @group(0) @binding(1) var<storage, read_write> particles: array<vec4f>;
+    @compute @workgroup_size(64)
+    fn compute_main(@builtin(global_invocation_id) id: vec3u) {
+        let i = id.x;
+        if (i < arrayLength(&particles)) {
+            particles[i] = vec4f(f32(i), scene.delta, scene.pointer.x, 1.0);
+        }
+    }
+)";
+
+template <typename Verify>
+auto readback_particles(Gpu& gpu, WGPUBuffer staging, const Verify& verify) -> bool {
+    auto encoder = adopt<wgpuCommandEncoderRelease>(wgpuDeviceCreateCommandEncoder(gpu.device(), nullptr));
+    wgpuCommandEncoderCopyBufferToBuffer(encoder.get(), gpu.particle_buffer(), 0, staging, 0,
+                                         Gpu::kParticleBytes);
+    auto commands = adopt<wgpuCommandBufferRelease>(wgpuCommandEncoderFinish(encoder.get(), nullptr));
+    if (!commands) {
+        return false;
+    }
+    const auto command = commands.get();
+    wgpuQueueSubmit(gpu.queue(), 1, &command);
+    bool mapped = false;
+    bool complete = false;
+    struct MapState {
+        bool* mapped;
+        bool* complete;
+    } state{&mapped, &complete};
+    auto done = event_callback<WGPUBufferMapCallbackInfo>(&state);
+    done.callback = [](WGPUMapAsyncStatus status, WGPUStringView, void* data, void*) {
+        auto* out = static_cast<MapState*>(data);
+        *out->mapped = status == WGPUMapAsyncStatus_Success;
+        *out->complete = true;
+    };
+    wgpuBufferMapAsync(staging, WGPUMapMode_Read, 0, Gpu::kParticleBytes, done);
+    while (!complete) {
+        wgpuInstanceProcessEvents(gpu.instance());
+    }
+    if (!mapped) {
+        return false;
+    }
+    const auto* data = wgpuBufferGetConstMappedRange(staging, 0, Gpu::kParticleBytes);
+    bool ok = false;
+    if (data) {
+        std::array<float, Gpu::kParticleCount * 4> values{};
+        std::memcpy(values.data(), data, Gpu::kParticleBytes);
+        ok = verify(std::span<const float>{values});
+    }
+    wgpuBufferUnmap(staging);
+    return ok;
+}
+
+auto check_compute(Gpu& gpu, WGPUTexture image, WGPUBuffer staging) -> bool {
+    using namespace std::chrono_literals;
+    auto now = Gpu::Clock::now();
+    const auto near = [](float a, float b) { return std::fabs(a - b) < 1e-4F; };
+    const auto frame = [&](unsigned generation, SceneInput input, float expected_w) {
+        now += 200ms;
+        return gpu.draw(image, 0, now, input) && gpu.healthy() && gpu.compute_generation() == generation &&
+               readback_particles(gpu, staging, [&](std::span<const float> p) {
+                   return near(p[0], 0.0F) && near(p[1], input.delta) && near(p[2], input.pointer_x) &&
+                          near(p[3], expected_w) && near(p[4 * 63], 63.0F);
+               });
+    };
+    std::string compute_v2{compute_v1};
+    compute_v2.replace(compute_v2.find("1.0"), 3, "2.5");
+    auto incompatible = compute_v2;
+    incompatible.replace(incompatible.find("binding(1)"), 10, "binding(2)");
+    auto missing_entry = compute_v2;
+    missing_entry.replace(missing_entry.find("compute_main"), 12, "other");
+    std::error_code error;
+    const SceneInput input_a{.delta = 3.0F, .pointer_x = -0.25F, .pointer_y = 0.0F};
+    const SceneInput input_b{.delta = 7.0F, .pointer_x = 0.5F, .pointer_y = 0.0F};
+    return frame(1, input_a, 1.0F) && frame(1, input_b, 1.0F) &&
+           save_to(compute_fixture, compute_v2) && frame(2, input_b, 2.5F) &&
+           save_to(compute_fixture, "invalid WGSL") && frame(2, input_b, 2.5F) &&
+           save_to(compute_fixture, incompatible) && frame(2, input_b, 2.5F) &&
+           save_to(compute_fixture, missing_entry) && frame(2, input_b, 2.5F) &&
+           save_to(compute_fixture, "") && frame(2, input_b, 2.5F) &&
+           std::filesystem::remove(compute_fixture, error) && frame(2, input_b, 2.5F) &&
+           save_to(compute_fixture, compute_v1) && frame(3, input_a, 1.0F);
 }
 
 auto check_reload(Gpu& gpu, WGPUTexture image, WGPUBuffer buffer) -> bool {
@@ -180,18 +273,25 @@ auto main(int argc, char** argv) -> int {
         return check_window() ? 0 : 1;
     }
     const bool reload = argc == 2 && std::string_view{argv[1]} == "--reload";
+    const bool compute = argc == 2 && std::string_view{argv[1]} == "--compute";
     const bool preview = argc >= 2 && std::string_view{argv[1]} == "--capture";
     std::filesystem::path path;
+    std::filesystem::path compute_path;
     if (reload) {
         if (!save(red)) {
             return 1;
         }
         path = fixture;
+    } else if (compute) {
+        if (!save_to(compute_fixture, compute_v1)) {
+            return 1;
+        }
+        compute_path = compute_fixture;
     } else if (preview && argc == 3) {
         path = argv[2];
     }
     Gpu gpu;
-    if (!gpu.initialize(nullptr, path)) {
+    if (!gpu.initialize(nullptr, path, compute_path)) {
         return 1;
     }
     auto texture = WGPU_TEXTURE_DESCRIPTOR_INIT;
@@ -201,11 +301,19 @@ auto main(int argc, char** argv) -> int {
     texture.size = {kWidth, kHeight, 1};
     auto image = adopt<wgpuTextureRelease>(wgpuDeviceCreateTexture(gpu.device(), &texture));
     auto staging = WGPU_BUFFER_DESCRIPTOR_INIT;
-    staging.size = kBytes;
+    staging.size = compute ? Gpu::kParticleBytes : kBytes;
     staging.usage = WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst;
     auto buffer = adopt<wgpuBufferRelease>(wgpuDeviceCreateBuffer(gpu.device(), &staging));
     if (!image || !buffer || !gpu.healthy()) {
         return 1;
+    }
+    if (compute) {
+        if (!check_compute(gpu, image.get(), buffer.get())) {
+            std::cerr << "Compute dispatch, reload, rollback or recovery failed\n";
+            return 1;
+        }
+        std::cout << "WebGPU compute buffer readback, reload and rollback verified\n";
+        return 0;
     }
     if (reload) {
         if (!check_reload(gpu, image.get(), buffer.get())) {

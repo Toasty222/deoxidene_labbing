@@ -34,19 +34,20 @@ On Windows PowerShell:
 .\scripts\deoxidene.ps1 studio
 ```
 
-`studio` builds `webgpu-js` if needed, loads `build/tools/usr/{bin,lib}` automatically when present, launches the live WebGPU window, and opens all three editable files side-by-side in Vim (`-O`):
+`studio` builds `webgpu-js` if needed, loads `build/tools/usr/{bin,lib}` automatically when present, launches the live WebGPU window, and opens all four editable files in a 2×2 Vim grid:
 
 | Vim split | Tier | What it controls |
 | --- | --- | --- |
-| `shaders/triangle.wgsl` | Tier 2 (WebGPU) | Visual look, waves, colors, cursor warp, speed glow |
-| `scripts/js/counter.js` | Tier 1 (QuickJS-NG) | Instant gameplay/logic edits over shared host memory |
-| `plugins/counter.cpp` | Tier 0 (Native C++) | Compiled native plugin logic with zero GC |
+| `shaders/triangle.wgsl` (top-left) | Tier 2 (Render WGSL) | Visual look, waves, colors, cursor warp, speed glow |
+| `plugins/counter.cpp` (top-right) | Tier 0 (Native C++) | Compiled native plugin logic with zero GC |
+| `shaders/compute.wgsl` (bottom-left) | Tier 2 (Compute WGSL) | 64-particle GPU simulation writing shared storage |
+| `scripts/js/counter.js` (bottom-right) | Tier 1 (QuickJS-NG) | Instant gameplay/logic edits over shared host memory |
 
 The host prints reload output, build errors, and validation messages to `build/studio.log` so Vim's screen stays clean.
 
 **Useful studio tips:**
 
-- **Watch generations in the window title:** `Deoxidene  |  C++ g1 · JS g1 · WGSL g1  |  Esc: quit`. Every successful hot reload bumps its tier's counter (`g2`, `g3`, ...).
+- **Watch generations in the window title:** `Deoxidene  |  C++ g1 · JS g1 · WGSL g1 · CS g1  |  Esc: quit`. Every successful hot reload bumps its tier's counter (`g2`, `g3`, ...).
 - **Watch the live log while editing:** Run `tail -f build/studio.log` in another terminal (or check `:e build/studio.log` inside Vim).
 - **Window only (logs in terminal):** `./scripts/deoxidene.sh studio --no-editor`.
 - **Switch splits in Vim:** `Ctrl-w h` / `Ctrl-w l` (left/right), `:w` saves and triggers hot reload immediately, `:qa` exits Vim and cleanly stops the host window.
@@ -83,6 +84,10 @@ Every shader receives the fixed 32-byte `Scene` uniform at `@group(0) @binding(0
 ### Test shader rollback
 
 Break a line (for example, `const PETALS = oops;`) and save (`:w`). The window keeps running the previous valid generation without crashing or closing, and `build/studio.log` records the validation error. Fix the line and `:w` to recover—the generation bumps cleanly.
+
+### Edit the compute shader (`shaders/compute.wgsl`)
+
+In the bottom-left split, tweak `ORBIT_RADIUS`, `ORBIT_SPEED`, or `SPREAD` and save (`:w`). The compute pass writes all 64 `vec4f` particles directly into a shared GPU storage buffer (`@group(0) @binding(1)`), which `triangle.wgsl` reads in the same command submission with zero CPU copy. Look for **`CS g2`** in the window title. Invalid compute edits roll back the exact same way.
 
 ## 4. Edit Tier 1: QuickJS-NG Hot Reload
 

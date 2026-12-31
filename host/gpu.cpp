@@ -1,6 +1,7 @@
 #include "gpu.hpp"
 
 #include <algorithm>
+#include <array>
 #include <fstream>
 #include <iostream>
 #include <numbers>
@@ -88,13 +89,36 @@ auto read_shader(const std::filesystem::path& path) -> std::optional<std::string
     return source;
 }
 
+auto compile_shader(WGPUDevice device, WGPUInstance instance, const std::string& source)
+    -> Handle<WGPUShaderModule, wgpuShaderModuleRelease> {
+    const char* cursor = source.data();
+    auto remaining = source.size();
+    while (remaining != 0) {
+        const auto codepoint = SDL_StepUTF8(&cursor, &remaining);
+        if (codepoint == 0 || codepoint == SDL_INVALID_UNICODE_CODEPOINT) {
+            std::cerr << "Expected WGSL text encoded as UTF-8\n";
+            return {};
+        }
+    }
+    auto wgsl = WGPU_SHADER_SOURCE_WGSL_INIT;
+    wgsl.code = {.data = source.data(), .length = source.size()};
+    auto shader_desc = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
+    shader_desc.nextInChain = &wgsl.chain;
+    wgpuDevicePushErrorScope(device, WGPUErrorFilter_Validation);
+    auto shader = adopt<wgpuShaderModuleRelease>(wgpuDeviceCreateShaderModule(device, &shader_desc));
+    if (!validation_passed(device, instance) || !shader) {
+        return {};
+    }
+    return shader;
+}
+
 auto is_srgb(WGPUTextureFormat format) -> bool {
     return format == WGPUTextureFormat_BGRA8UnormSrgb || format == WGPUTextureFormat_RGBA8UnormSrgb;
 }
 
 }  // namespace
 
-auto Gpu::initialize(WGPUSurface surface, std::filesystem::path shader) -> bool {
+auto Gpu::initialize(WGPUSurface surface, std::filesystem::path shader, std::filesystem::path compute) -> bool {
     if (!instance_) {
         std::cerr << "Cannot create a WebGPU instance\n";
         return false;
@@ -172,53 +196,53 @@ auto Gpu::initialize(WGPUSurface surface, std::filesystem::path shader) -> bool 
         return false;
     }
     shader_path_ = shader.empty() ? std::filesystem::path{DEOX_SHADER} : std::move(shader);
-    std::cout << "Watching " << shader_path_ << '\n';
+    compute_path_ = compute.empty() ? std::filesystem::path{DEOX_COMPUTE_SHADER} : std::move(compute);
+    std::cout << "Watching " << shader_path_ << " and " << compute_path_ << '\n';
     started_ = Clock::now();
-    poll_shader(started_);
-    return pipeline_ && healthy();
+    poll_shaders(started_);
+    return pipeline_ && compute_pipeline_ && healthy();
 }
 
-void Gpu::poll_shader(Clock::time_point now) {
+void Gpu::poll_shaders(Clock::time_point now) {
     if (now < next_check_) {
         return;
     }
     next_check_ = now + kPollInterval;
     // Compare contents so atomic saves and rapid edits with the same timestamp work.
     auto source = read_shader(shader_path_);
-    if (source == last_attempt_ && pipeline_) {
-        return;
+    if (source != last_attempt_ || !pipeline_) {
+        last_attempt_ = std::move(source);
+        if (!last_attempt_) {
+            std::cerr << "Cannot read shader (missing, empty or over 1 MiB): " << shader_path_ << '\n';
+        } else if (replace_pipeline(*last_attempt_)) {
+            ++generation_;
+            std::cout << "Activated " << shader_path_.filename().string() << " generation " << generation_
+                      << '\n'
+                      << std::flush;
+        } else if (pipeline_) {
+            std::cerr << "Keeping shader generation " << generation_ << ". Save a valid edit to retry.\n";
+        }
     }
-    last_attempt_ = std::move(source);
-    if (!last_attempt_) {
-        std::cerr << "Cannot read shader (missing, empty or over 1 MiB): " << shader_path_ << '\n';
-    } else if (replace_pipeline(*last_attempt_)) {
-        ++generation_;
-        std::cout << "Activated " << shader_path_.filename().string() << " generation " << generation_ << '\n'
-                  << std::flush;
-        return;
-    }
-    if (pipeline_) {
-        std::cerr << "Keeping shader generation " << generation_ << ". Save a valid edit to retry.\n";
+    auto compute_source = read_shader(compute_path_);
+    if (compute_source != last_compute_attempt_ || !compute_pipeline_) {
+        last_compute_attempt_ = std::move(compute_source);
+        if (!last_compute_attempt_) {
+            std::cerr << "Cannot read compute shader (missing, empty or over 1 MiB): " << compute_path_ << '\n';
+        } else if (replace_compute_pipeline(*last_compute_attempt_)) {
+            ++compute_generation_;
+            std::cout << "Activated " << compute_path_.filename().string() << " generation "
+                      << compute_generation_ << '\n'
+                      << std::flush;
+        } else if (compute_pipeline_) {
+            std::cerr << "Keeping compute shader generation " << compute_generation_
+                      << ". Save a valid edit to retry.\n";
+        }
     }
 }
 
 auto Gpu::replace_pipeline(const std::string& source) -> bool {
-    const char* cursor = source.data();
-    auto remaining = source.size();
-    while (remaining != 0) {
-        const auto codepoint = SDL_StepUTF8(&cursor, &remaining);
-        if (codepoint == 0 || codepoint == SDL_INVALID_UNICODE_CODEPOINT) {
-            std::cerr << "Expected WGSL text encoded as UTF-8\n";
-            return false;
-        }
-    }
-    auto wgsl = WGPU_SHADER_SOURCE_WGSL_INIT;
-    wgsl.code = {.data = source.data(), .length = source.size()};
-    auto shader_desc = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
-    shader_desc.nextInChain = &wgsl.chain;
-    wgpuDevicePushErrorScope(device(), WGPUErrorFilter_Validation);
-    auto shader = adopt<wgpuShaderModuleRelease>(wgpuDeviceCreateShaderModule(device(), &shader_desc));
-    if (!validation_passed(device(), instance()) || !shader || !healthy()) {
+    auto shader = compile_shader(device(), instance(), source);
+    if (!shader || !healthy()) {
         return false;
     }
     auto target = WGPU_COLOR_TARGET_STATE_INIT;
@@ -243,48 +267,124 @@ auto Gpu::replace_pipeline(const std::string& source) -> bool {
     return true;
 }
 
+auto Gpu::replace_compute_pipeline(const std::string& source) -> bool {
+    auto shader = compile_shader(device(), instance(), source);
+    if (!shader || !healthy()) {
+        return false;
+    }
+    auto pipeline = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+    pipeline.layout = compute_layout_.get();
+    pipeline.compute.module = shader.get();
+    pipeline.compute.entryPoint = {.data = "compute_main", .length = WGPU_STRLEN};
+    wgpuDevicePushErrorScope(device(), WGPUErrorFilter_Validation);
+    auto candidate = adopt<wgpuComputePipelineRelease>(wgpuDeviceCreateComputePipeline(device(), &pipeline));
+    if (!validation_passed(device(), instance()) || !candidate || !healthy()) {
+        return false;
+    }
+    compute_pipeline_ = std::move(candidate);
+    return true;
+}
+
 auto Gpu::prepare_bindings() -> bool {
-    // Keep the host contract fixed. An incompatible shader fails at pipeline creation, before drawing.
-    auto binding = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
-    binding.visibility = WGPUShaderStage_Vertex | WGPUShaderStage_Fragment;
-    binding.buffer.type = WGPUBufferBindingType_Uniform;
-    binding.buffer.minBindingSize = sizeof(Uniforms);
-    auto bindings = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
-    bindings.entryCount = 1;
-    bindings.entries = &binding;
-    auto layout = adopt<wgpuBindGroupLayoutRelease>(wgpuDeviceCreateBindGroupLayout(device(), &bindings));
-    if (!layout || !healthy()) {
-        return false;
-    }
-    const auto group_layout = layout.get();
-    auto descriptor = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
-    descriptor.bindGroupLayoutCount = 1;
-    descriptor.bindGroupLayouts = &group_layout;
-    layout_.reset(wgpuDeviceCreatePipelineLayout(device(), &descriptor));
-    if (!layout_ || !healthy()) {
-        return false;
-    }
+    // Keep both contracts fixed. Render reads the storage buffer that compute writes.
     auto buffer = WGPU_BUFFER_DESCRIPTOR_INIT;
     buffer.usage = WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst;
     buffer.size = sizeof(Uniforms);
     uniform_.reset(wgpuDeviceCreateBuffer(device(), &buffer));
-    if (!uniform_ || !healthy()) {
+    auto storage = WGPU_BUFFER_DESCRIPTOR_INIT;
+    storage.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst;
+    storage.size = kParticleBytes;
+    storage_.reset(wgpuDeviceCreateBuffer(device(), &storage));
+    if (!uniform_ || !storage_ || !healthy()) {
         return false;
     }
-    auto entry = WGPU_BIND_GROUP_ENTRY_INIT;
-    entry.buffer = uniform_.get();
-    entry.size = sizeof(Uniforms);
-    auto group = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
-    group.layout = layout.get();
-    group.entryCount = 1;
-    group.entries = &entry;
-    group_.reset(wgpuDeviceCreateBindGroup(device(), &group));
-    return group_ && healthy();
+
+    struct BindingSpec {
+        std::uint32_t slot;
+        WGPUShaderStage visibility;
+        WGPUBufferBindingType type;
+        std::uint64_t size;
+    };
+    auto make_binding = [](const BindingSpec& spec) {
+        auto entry = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
+        entry.binding = spec.slot;
+        entry.visibility = spec.visibility;
+        entry.buffer.type = spec.type;
+        entry.buffer.minBindingSize = spec.size;
+        return entry;
+    };
+    auto make_entry = [](std::uint32_t slot, WGPUBuffer resource, std::uint64_t size) {
+        auto entry = WGPU_BIND_GROUP_ENTRY_INIT;
+        entry.binding = slot;
+        entry.buffer = resource;
+        entry.size = size;
+        return entry;
+    };
+
+    const std::array render_layout_entries{
+        make_binding({.slot = 0,
+                      .visibility = WGPUShaderStage_Vertex | WGPUShaderStage_Fragment,
+                      .type = WGPUBufferBindingType_Uniform,
+                      .size = sizeof(Uniforms)}),
+        make_binding({.slot = 1,
+                      .visibility = WGPUShaderStage_Vertex | WGPUShaderStage_Fragment,
+                      .type = WGPUBufferBindingType_ReadOnlyStorage,
+                      .size = kParticleBytes})};
+    auto render_bindings = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+    render_bindings.entryCount = render_layout_entries.size();
+    render_bindings.entries = render_layout_entries.data();
+    auto render_bgl = adopt<wgpuBindGroupLayoutRelease>(wgpuDeviceCreateBindGroupLayout(device(), &render_bindings));
+    if (!render_bgl || !healthy()) {
+        return false;
+    }
+    const auto render_bgl_handle = render_bgl.get();
+    auto render_pl = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+    render_pl.bindGroupLayoutCount = 1;
+    render_pl.bindGroupLayouts = &render_bgl_handle;
+    layout_.reset(wgpuDeviceCreatePipelineLayout(device(), &render_pl));
+    const std::array render_entries{make_entry(0, uniform_.get(), sizeof(Uniforms)),
+                                      make_entry(1, storage_.get(), kParticleBytes)};
+    auto render_group = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+    render_group.layout = render_bgl.get();
+    render_group.entryCount = render_entries.size();
+    render_group.entries = render_entries.data();
+    group_.reset(wgpuDeviceCreateBindGroup(device(), &render_group));
+
+    const std::array compute_layout_entries{
+        make_binding({.slot = 0,
+                      .visibility = WGPUShaderStage_Compute,
+                      .type = WGPUBufferBindingType_Uniform,
+                      .size = sizeof(Uniforms)}),
+        make_binding({.slot = 1,
+                      .visibility = WGPUShaderStage_Compute,
+                      .type = WGPUBufferBindingType_Storage,
+                      .size = kParticleBytes})};
+    auto compute_bindings = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+    compute_bindings.entryCount = compute_layout_entries.size();
+    compute_bindings.entries = compute_layout_entries.data();
+    auto compute_bgl = adopt<wgpuBindGroupLayoutRelease>(wgpuDeviceCreateBindGroupLayout(device(), &compute_bindings));
+    if (!compute_bgl || !healthy()) {
+        return false;
+    }
+    const auto compute_bgl_handle = compute_bgl.get();
+    auto compute_pl = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+    compute_pl.bindGroupLayoutCount = 1;
+    compute_pl.bindGroupLayouts = &compute_bgl_handle;
+    compute_layout_.reset(wgpuDeviceCreatePipelineLayout(device(), &compute_pl));
+    const std::array compute_entries{make_entry(0, uniform_.get(), sizeof(Uniforms)),
+                                       make_entry(1, storage_.get(), kParticleBytes)};
+    auto compute_group = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+    compute_group.layout = compute_bgl.get();
+    compute_group.entryCount = compute_entries.size();
+    compute_group.entries = compute_entries.data();
+    compute_group_.reset(wgpuDeviceCreateBindGroup(device(), &compute_group));
+
+    return layout_ && group_ && compute_layout_ && compute_group_ && healthy();
 }
 
 auto Gpu::draw(WGPUTexture target, std::int64_t total, Clock::time_point now, SceneInput input) -> bool {
-    poll_shader(now);
-    if (!pipeline_ || !healthy()) {
+    poll_shaders(now);
+    if (!pipeline_ || !compute_pipeline_ || !healthy()) {
         return false;
     }
     constexpr int steps_per_turn = 720;
@@ -303,6 +403,17 @@ auto Gpu::draw(WGPUTexture target, std::int64_t total, Clock::time_point now, Sc
     if (!view || !encoder || !healthy()) {
         return false;
     }
+    auto compute_pass_desc = WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
+    auto compute_pass =
+        adopt<wgpuComputePassEncoderRelease>(wgpuCommandEncoderBeginComputePass(encoder.get(), &compute_pass_desc));
+    if (!compute_pass) {
+        return false;
+    }
+    wgpuComputePassEncoderSetPipeline(compute_pass.get(), compute_pipeline_.get());
+    wgpuComputePassEncoderSetBindGroup(compute_pass.get(), 0, compute_group_.get(), 0, nullptr);
+    wgpuComputePassEncoderDispatchWorkgroups(compute_pass.get(), 1, 1, 1);
+    wgpuComputePassEncoderEnd(compute_pass.get());
+
     auto color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
     color.view = view.get();
     color.loadOp = WGPULoadOp_Clear;

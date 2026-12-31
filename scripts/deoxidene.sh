@@ -103,6 +103,7 @@ cmd_studio() {
     cmd_build webgpu-js
     local files=(
         "$REPO_ROOT/shaders/triangle.wgsl"
+        "$REPO_ROOT/shaders/compute.wgsl"
         "$REPO_ROOT/scripts/js/counter.js"
         "$REPO_ROOT/plugins/counter.cpp"
     )
@@ -130,7 +131,12 @@ cmd_studio() {
     echo "Deoxidene Studio running (pid $STUDIO_HOST_PID). Live log: $log_file"
     echo "Save any split to hot-reload. Quit your editor (:qa in Vim) to stop the host."
     if [[ "$editor_name" == "vim" || "$editor_name" == "nvim" || "$editor_name" == "gvim" ]]; then
-        "$editor" -O "${files[@]}"
+        "$editor" -O "$REPO_ROOT/shaders/triangle.wgsl" "$REPO_ROOT/plugins/counter.cpp" \
+            -c "split $REPO_ROOT/shaders/compute.wgsl" \
+            -c "wincmd l" \
+            -c "split $REPO_ROOT/scripts/js/counter.js" \
+            -c "wincmd h" \
+            -c "wincmd k"
     else
         "$editor" "${files[@]}"
     fi

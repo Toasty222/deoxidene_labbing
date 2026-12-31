@@ -88,7 +88,7 @@ Run `./scripts/deoxidene.sh host-gpu` for native code alone or `./scripts/deoxid
 
 The triangle turns half a degree per counter unit. Try the live edits above to change its speed, or set the native step to `-1` in the native-only demo to reverse it. Resize the window to check the aspect ratio. Press Escape or close the window to quit.
 
-Edit [the WGSL shader](shaders/triangle.wgsl) and save while the host runs to hot-reload it. The top constants switch between `LOOK = 0` (classic), `1` (prism) and `2` (tunnel), and tune `PETALS`, `TWIST`, `SPEED` and `HUE`. Waves animate on a separate `scene.time` clock, so they keep moving even if you freeze the counter. The shader also reads `scene.delta` (the combined C++ and JS counter step this frame, clamped to `[-64, 64]`) and `scene.pointer` (cursor position in centered, aspect-scaled units), so moving the pointer or changing live step speed immediately shapes the image. Syntax errors, incompatible bindings, missing entry points, empty or missing files, non-UTF-8 text and files over 1 MiB keep the previous pipeline running until you save a valid edit.
+Edit [the WGSL shader](shaders/triangle.wgsl) or [the compute shader](shaders/compute.wgsl) and save while the host runs to hot-reload them. The top constants in `triangle.wgsl` switch between `LOOK = 0` (classic), `1` (prism) and `2` (tunnel), and tune `PETALS`, `TWIST`, `SPEED`, `HUE` and `SHOW_PARTICLES`. `compute.wgsl` simulates 64 particles (`ORBIT_RADIUS`, `ORBIT_SPEED`, `SPREAD`) into a shared GPU storage buffer read directly by the render pass. Waves and particles animate on a separate `scene.time` clock, so they keep moving even if you freeze the counter. Both shaders also read `scene.delta` (the combined C++ and JS counter step this frame, clamped to `[-64, 64]`) and `scene.pointer` (cursor position in centered, aspect-scaled units), so moving the pointer or changing live step speed immediately shapes the image. Syntax errors, incompatible bindings, missing entry points, empty or missing files, non-UTF-8 text and files over 1 MiB keep the previous pipeline running until you save a valid edit.
 
 ```sh
 ./scripts/deoxidene.sh host-gpu-js --frames 120 --timings
@@ -102,7 +102,7 @@ With the original files, expect `total=360` after 120 frames. The host reports `
 ./scripts/deoxidene.sh studio
 ```
 
-This builds `webgpu-js` if needed, automatically loads `build/tools/usr/{bin,lib}` when present, starts the WebGPU window with output logged to `build/studio.log`, and opens [shaders/triangle.wgsl](shaders/triangle.wgsl), [scripts/js/counter.js](scripts/js/counter.js) and [plugins/counter.cpp](plugins/counter.cpp) side-by-side in Vim (`-O`; override with `VISUAL` or `EDITOR`). The window title shows live `C++`, `JS` and `WGSL` generation numbers. Quit your editor (`:qa` in Vim) to stop the host. Pass `--no-editor` to launch only the window with logs in the terminal.
+This builds `webgpu-js` if needed, automatically loads `build/tools/usr/{bin,lib}` when present, starts the WebGPU window with output logged to `build/studio.log`, and opens [shaders/triangle.wgsl](shaders/triangle.wgsl), [shaders/compute.wgsl](shaders/compute.wgsl), [scripts/js/counter.js](scripts/js/counter.js) and [plugins/counter.cpp](plugins/counter.cpp) in a 2×2 Vim grid (override with `VISUAL` or `EDITOR`). The window title shows live `C++`, `JS`, `WGSL` and `CS` generation numbers. Quit your editor (`:qa` in Vim) to stop the host. Pass `--no-editor` to launch only the window with logs in the terminal.
 
 On Linux, install a double-clickable desktop and application menu launcher with:
 
@@ -139,7 +139,7 @@ Run `./scripts/deoxidene.sh test` or `.\scripts\deoxidene.ps1 test` from the rep
 
 Run `./scripts/deoxidene.sh test quickjs` for two more tests. `script_counter` covers shared state, reload, rollback and execution limits. `invalid_script_budget` checks command-line validation. Use `test quickjs-sanitize` to instrument the interpreter and host with ASan and UBSan.
 
-Run `./scripts/deoxidene.sh test webgpu` or `test webgpu-js` for two additional tests. Both need a WebGPU adapter. `webgpu_pixels` reads back two offscreen frames to verify a half turn, and `webgpu_reload` checks WGSL replacement, `scene.time`, `scene.delta`, `scene.pointer`, invalid/incompatible edits, empty/missing files and recovery on a temporary fixture under the build directory. After building `webgpu`, run `./build/webgpu/tests/deoxidene_gpu_test --window` on a desktop to check presentation before and after a resize and the Escape key handler.
+Run `./scripts/deoxidene.sh test webgpu` or `test webgpu-js` for three additional tests. All need a WebGPU adapter. `webgpu_pixels` reads back two offscreen frames to verify a half turn, `webgpu_reload` checks render WGSL replacement, `scene.time`, `scene.delta`, `scene.pointer`, invalid/incompatible edits, empty/missing files and recovery, and `webgpu_compute` reads back the shared storage buffer to verify compute dispatch, uniform reactivity, hot reload, rollback and recovery on temporary fixtures under the build directory. After building `webgpu`, run `./build/webgpu/tests/deoxidene_gpu_test --window` on a desktop to check presentation before and after a resize and the Escape key handler.
 
 To see the frame checks directly after the debug build, run these commands from the repository root.
 

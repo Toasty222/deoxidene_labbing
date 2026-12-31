@@ -43,25 +43,36 @@ struct SceneInput {
 class Gpu {
   public:
     using Clock = std::chrono::steady_clock;
-    [[nodiscard]] auto initialize(WGPUSurface surface, std::filesystem::path shader = {}) -> bool;
+    static constexpr std::uint32_t kParticleCount = 64;
+    static constexpr std::size_t kParticleStride = 16;
+    static constexpr std::size_t kParticleBytes = kParticleCount * kParticleStride;
+
+    [[nodiscard]] auto initialize(WGPUSurface surface, std::filesystem::path shader = {},
+                                  std::filesystem::path compute = {}) -> bool;
     [[nodiscard]] auto draw(WGPUTexture target, std::int64_t total, Clock::time_point now = Clock::now(),
                             SceneInput input = {}) -> bool;
     [[nodiscard]] auto shader_generation() const -> unsigned { return generation_; }
+    [[nodiscard]] auto compute_generation() const -> unsigned { return compute_generation_; }
     [[nodiscard]] auto healthy() const -> bool { return !failed_.load(); }
     [[nodiscard]] auto instance() const -> WGPUInstance { return instance_.get(); }
     [[nodiscard]] auto device() const -> WGPUDevice { return device_.get(); }
     [[nodiscard]] auto queue() const -> WGPUQueue { return queue_.get(); }
+    [[nodiscard]] auto particle_buffer() const -> WGPUBuffer { return storage_.get(); }
     [[nodiscard]] auto format() const -> WGPUTextureFormat { return format_; }
 
   private:
     auto prepare_bindings() -> bool;
     auto replace_pipeline(const std::string& source) -> bool;
-    void poll_shader(Clock::time_point now);
+    auto replace_compute_pipeline(const std::string& source) -> bool;
+    void poll_shaders(Clock::time_point now);
     std::filesystem::path shader_path_;
+    std::filesystem::path compute_path_;
     std::optional<std::string> last_attempt_;
+    std::optional<std::string> last_compute_attempt_;
     Clock::time_point started_{};
     Clock::time_point next_check_{};
     unsigned generation_{};
+    unsigned compute_generation_{};
     std::atomic_bool failed_{false};
     WGPUTextureFormat format_ = WGPUTextureFormat_RGBA8UnormSrgb;
     Handle<WGPUInstance, wgpuInstanceRelease> instance_{wgpuCreateInstance(nullptr)};
@@ -69,9 +80,13 @@ class Gpu {
     Handle<WGPUDevice, wgpuDeviceRelease> device_;
     Handle<WGPUQueue, wgpuQueueRelease> queue_;
     Handle<WGPUBuffer, wgpuBufferRelease> uniform_;
+    Handle<WGPUBuffer, wgpuBufferRelease> storage_;
     Handle<WGPUBindGroup, wgpuBindGroupRelease> group_;
+    Handle<WGPUBindGroup, wgpuBindGroupRelease> compute_group_;
     Handle<WGPUPipelineLayout, wgpuPipelineLayoutRelease> layout_;
+    Handle<WGPUPipelineLayout, wgpuPipelineLayoutRelease> compute_layout_;
     Handle<WGPURenderPipeline, wgpuRenderPipelineRelease> pipeline_;
+    Handle<WGPUComputePipeline, wgpuComputePipelineRelease> compute_pipeline_;
 };
 
 }  // namespace deoxidene::host
