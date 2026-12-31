@@ -56,21 +56,13 @@ Move your cursor over the WebGPU window right away—the ribbons follow `scene.p
 
 ## 3. Edit Tier 2: WGSL Shader Hot Reload
 
-In the **`shaders/triangle.wgsl`** split, change the top constants and run `:w` (no restart needed):
+In the **`shaders/triangle.wgsl`** split, edit formulas directly and run `:w` (no restart needed)—or use the **Deoxidene Controls** right-hand sidebar in the window (**`Tab`** or **`H`** to hide/expand canvas) to tweak `Look`, `Petals`, `Twist`, `Speed`, `Hue`, `Orbit R`, `Orbit Spd`, and `Follow` in real time with rotary dials and sliders (click **Print Params** to dump the current values to stdout).
 
-```wgsl
-const LOOK = 2;      // 0 = classic, 1 = prism, 2 = tunnel
-const PETALS = 12.0; // Whole numbers give a seamless circle
-const TWIST = -3.8;  // Negative reverses the spiral
-const SPEED = 1.1;   // 0.0 freezes wave motion
-const HUE = 0.25;    // Palette shift in turns (0.0..1.0)
-```
-
-Look for **`WGSL g2`** in the window title. Move the pointer across the tunnel to shift its vanishing point.
+Look for **`WGSL g2`** in the window title when saving a shader edit. Move the pointer across the tunnel to shift its vanishing point.
 
 ### Uniform contract
 
-Every shader receives the fixed 32-byte `Scene` uniform at `@group(0) @binding(0)`:
+Every shader receives the fixed 64-byte `Scene` uniform at `@group(0) @binding(0)`:
 
 | Field | WGSL type | Meaning |
 | --- | --- | --- |
@@ -80,6 +72,14 @@ Every shader receives the fixed 32-byte `Scene` uniform at `@group(0) @binding(0
 | `time` | `f32` | Seconds since startup (independent of the counter) |
 | `delta` | `f32` | Combined C++ + JS step this frame, clamped to `[-64, 64]` |
 | `pointer` | `vec2f` | Cursor in centered, aspect-scaled units (`0, 0` when unused) |
+| `look` | `f32` | `0` = classic, `1` = prism, `2` = tunnel |
+| `petals` | `f32` | Radial petal / ridge count (`1..32`) |
+| `twist` | `f32` | Spiral twist (`-8..8`) |
+| `speed` | `f32` | Wave animation speed (`0..3`) |
+| `hue` | `f32` | Palette offset in turns (`0..1`) |
+| `orbit_radius` | `f32` | Compute particle orbit radius (`0.1..1.2`) |
+| `orbit_speed` | `f32` | Compute particle orbit speed (`-3..3`) |
+| `follow` | `f32` | Compute particle follow elasticity (`0.01..1.0`) |
 
 ### Test shader rollback
 

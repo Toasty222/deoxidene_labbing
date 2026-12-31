@@ -48,7 +48,7 @@ struct Request {
     }
 };
 
-constexpr std::size_t kUniformBytes = 32;
+constexpr std::size_t kUniformBytes = 64;
 constexpr std::chrono::milliseconds kPollInterval{100};
 
 struct Uniforms {
@@ -60,6 +60,14 @@ struct Uniforms {
     float delta{};
     float pointer_x{};
     float pointer_y{};
+    float look{};
+    float petals{};
+    float twist{};
+    float speed{};
+    float hue{};
+    float orbit_radius{};
+    float orbit_speed{};
+    float follow{};
 };
 static_assert(sizeof(Uniforms) == kUniformBytes);
 
@@ -436,16 +444,28 @@ auto Gpu::draw(WGPUTexture target, std::int64_t total, Clock::time_point now, Sc
     if (!pipeline_ || !compute_pipeline_ || !healthy()) {
         return false;
     }
+    const std::uint32_t target_width = wgpuTextureGetWidth(target);
+    const std::uint32_t target_height = wgpuTextureGetHeight(target);
+    const std::uint32_t view_width =
+        input.viewport_width > 0 && input.viewport_width <= target_width ? input.viewport_width : target_width;
     constexpr int steps_per_turn = 720;
     const Uniforms uniforms{
-        .width = static_cast<float>(wgpuTextureGetWidth(target)),
-        .height = static_cast<float>(wgpuTextureGetHeight(target)),
+        .width = static_cast<float>(view_width),
+        .height = static_cast<float>(target_height),
         .angle = static_cast<float>(total % steps_per_turn) * (2 * std::numbers::pi_v<float> / steps_per_turn),
         .srgb = is_srgb(format_) ? 1.0F : 0.0F,
         .time = std::chrono::duration<float>(now - started_).count(),
         .delta = input.delta,
         .pointer_x = input.pointer_x,
-        .pointer_y = input.pointer_y};
+        .pointer_y = input.pointer_y,
+        .look = input.params.look,
+        .petals = input.params.petals,
+        .twist = input.params.twist,
+        .speed = input.params.speed,
+        .hue = input.params.hue,
+        .orbit_radius = input.params.orbit_radius,
+        .orbit_speed = input.params.orbit_speed,
+        .follow = input.params.follow};
     auto* staging = staging_.at(staging_slot_).get();
     staging_slot_ = (staging_slot_ + 1) % kStagingSlots;
     wgpuQueueWriteBuffer(queue(), staging, 0, &uniforms, sizeof(uniforms));
@@ -485,6 +505,9 @@ auto Gpu::draw(WGPUTexture target, std::int64_t total, Clock::time_point now, Sc
         return false;
     }
     wgpuRenderPassEncoderSetPipeline(pass.get(), pipeline_.get());
+    wgpuRenderPassEncoderSetViewport(pass.get(), 0.0F, 0.0F, static_cast<float>(view_width),
+                                     static_cast<float>(target_height), 0.0F, 1.0F);
+    wgpuRenderPassEncoderSetScissorRect(pass.get(), 0, 0, view_width, target_height);
     wgpuRenderPassEncoderSetBindGroup(pass.get(), 0, group_.at(slot).get(), 0, nullptr);
     constexpr unsigned kBackgroundAndTriangleVertices = 6;
     wgpuRenderPassEncoderDraw(pass.get(), kBackgroundAndTriangleVertices, 1, 0, 0);

@@ -1,9 +1,5 @@
-// Save while host-gpu or host-gpu-js is running. Try LOOK 0 (classic), 1 (prism), or 2 (tunnel).
-const LOOK = 1;
-const PETALS = 9.0;     // Try 4.0 or 17.0. Use whole numbers for a seamless circle.
-const TWIST = 2.4;      // Negative values reverse the spiral.
-const SPEED = 0.65;     // Set to 0.0 to pause the waves.
-const HUE = 0.0;        // Palette offset in turns, e.g. 0.33.
+// Live-editable render shader. Sliders and dials in the window drive scene.* directly.
+// You can also edit formulas here and save while the host runs to hot-reload.
 const SHOW_PARTICLES = true; // Draw particles written by shaders/compute.wgsl.
 
 struct Scene {
@@ -13,6 +9,14 @@ struct Scene {
     time: f32,         // Seconds since startup, independent of the counter.
     delta: f32,        // Counter step this frame (C++ + JS combined, clamped to [-64, 64]).
     pointer: vec2f,    // Pointer in centered, aspect-scaled units (0, 0 when unused).
+    look: f32,         // 0 = classic, 1 = prism, 2 = tunnel
+    petals: f32,       // Radial petal / ridge count
+    twist: f32,        // Spiral twist (negative reverses)
+    speed: f32,        // Wave animation speed
+    hue: f32,          // Palette offset in turns (0..1)
+    orbit_radius: f32,
+    orbit_speed: f32,
+    follow: f32,
 }
 @group(0) @binding(0) var<uniform> scene: Scene;
 @group(0) @binding(1) var<storage, read> particles: array<vec4f>;
@@ -22,16 +26,15 @@ struct Vertex {
     @location(0) weights: vec3f,
 }
 
+const radius = 0.57;
 const corners = array(vec2f(0, 1), vec2f(-0.8660254, -0.5), vec2f(0.8660254, -0.5));
-const basis = array(vec3f(1, 0, 0), vec3f(0, 1, 0), vec3f(0, 0, 1));
-const radius = 0.74;
 
 fn rotation(a: f32) -> mat2x2f {
     return mat2x2f(vec2f(cos(a), sin(a)), vec2f(-sin(a), cos(a)));
 }
 
 fn spectrum(phase: f32) -> vec3f {
-    return 0.54 + 0.46 * cos(6.2831853 * (phase + HUE + vec3f(0.0, 0.31, 0.61)));
+    return 0.54 + 0.46 * cos(6.2831853 * (phase + scene.hue + vec3f(0.0, 0.31, 0.61)));
 }
 
 // Fold a warped polar grid into a ring of curved, iridescent ribbons.
@@ -39,8 +42,8 @@ fn prism(uv: vec2f, t: f32, energy: f32, pointer: vec2f) -> vec3f {
     let warped = uv - pointer * 0.28;
     let r = length(warped);
     let a = atan2(warped.y, warped.x + 0.000001);
-    let twist = TWIST + energy * 1.4;
-    let fold = cos(PETALS * (a + 0.09 * t) + twist * sin(4.0 * r - t));
+    let twist = scene.twist + energy * 1.4;
+    let fold = cos(scene.petals * (a + 0.09 * t) + twist * sin(4.0 * r - t));
     let bend = sin(7.0 * r + 1.7 * fold - t);
     let field = 3.7 * r + 0.44 * fold + 0.14 * bend - 0.23 * t;
     let ink = spectrum(0.38 * field + 0.16 * fold + 0.14 * t + 0.08 * energy);
@@ -58,8 +61,8 @@ fn tunnel(uv: vec2f, t: f32, energy: f32, pointer: vec2f) -> vec3f {
     let r = length(centered);
     let depth = -log(max(0.015, r));
     let a = atan2(centered.y, centered.x + 0.000001);
-    let swirl = a + (TWIST + energy * 1.2) * 0.24 * depth + 0.17 * t;
-    let wave = cos(PETALS * swirl + 1.5 * sin(4.0 * depth + t));
+    let swirl = a + (scene.twist + energy * 1.2) * 0.24 * depth + 0.17 * t;
+    let wave = cos(scene.petals * swirl + 1.5 * sin(4.0 * depth + t));
     let rings = 3.0 * depth + 0.26 * wave + 0.58 * t;
     let d = abs(fract(rings) - 0.5);
     let tint = spectrum(0.23 * depth + 0.21 * wave + 0.08 * t + 0.06 * energy);
@@ -86,10 +89,12 @@ fn vertex_main(@builtin(vertex_index) index: u32) -> Vertex {
         let screen = array(vec2f(-1, -1), vec2f(3, -1), vec2f(-1, 3));
         return Vertex(vec4f(screen[index], 0, 1), vec3f(0));
     }
-    let i = index - 3u;
-    let scale = min(scene.size.x, scene.size.y) / scene.size;
-    let point = rotation(scene.angle) * corners[i] * radius * scale;
-    return Vertex(vec4f(point, 0, 1), basis[i]);
+    let corner = index - 3u;
+    let span = min(scene.size.x, scene.size.y);
+    let p = rotation(scene.angle) * corners[corner] * radius * span / scene.size;
+    var weights = vec3f(0);
+    weights[corner] = 1;
+    return Vertex(vec4f(p, 0, 1), weights);
 }
 
 @fragment
@@ -98,13 +103,14 @@ fn fragment_main(in: Vertex) -> @location(0) vec4f {
     let offset = in.position.xy - 0.5 * scene.size;
     let uv = offset * vec2f(2, -2) / span;
     let p = rotation(-scene.angle) * uv;
-    let t = scene.time * SPEED;
+    let t = scene.time * scene.speed;
     let energy = min(abs(scene.delta) / 12.0, 1.0);
     let ice = vec3f(0.17, 0.98, 0.92);
     let iris = vec3f(0.48, 0.33, 1.0);
     let coral = vec3f(1.0, 0.38, 0.29);
+    let mode = i32(round(scene.look));
     var color = vec3f(0.026, 0.040, 0.085);
-    if (LOOK == 2) {
+    if (mode == 2) {
         color += tunnel(uv, t, energy, scene.pointer);
         if (SHOW_PARTICLES) {
             color += particle_glow(uv);
@@ -121,7 +127,7 @@ fn fragment_main(in: Vertex) -> @location(0) vec4f {
             let cursor = uv - scene.pointer;
             color += spectrum(0.2 * t + 0.15 * energy) * 0.16 * exp(-5.0 * dot(cursor, cursor));
         }
-        if (LOOK == 1) {
+        if (mode == 1) {
             color += prism(uv, t, energy, scene.pointer);
         }
         if (SHOW_PARTICLES) {
@@ -133,17 +139,17 @@ fn fragment_main(in: Vertex) -> @location(0) vec4f {
         let px = edge * 0.75 * radius * span;
         color = sqrt(w.x * ice * ice + w.y * iris * iris + w.z * coral * coral);
         color *= 0.84 + 0.16 * exp(-12.0 * edge);
-        if (LOOK == 1) {
+        if (mode == 1) {
             let ripple = sin(9.0 * p.x + 3.0 * sin(6.0 * p.y + t) - t);
             color = mix(color, spectrum(1.8 * edge + 0.12 * ripple + 0.09 * t), 0.36 + 0.18 * energy);
         }
         let contour = abs(fract(edge * 18.0 + 0.5) - 0.5);
         color += 0.12 * (1.0 - smoothstep(0.0, 0.055, contour));
         color = mix(vec3f(1), color, smoothstep(0.1, 1.7, px));
+        color = mix(vec3f(0.026, 0.040, 0.085), color, smoothstep(0.0, 0.9, px));
     }
-    color = clamp(color, vec3f(0), vec3f(1));
     if (scene.srgb > 0.5) {
-        color = select(color / 12.92, pow((color + 0.055) / 1.055, vec3f(2.4)), color > vec3f(0.04045));
+        return vec4f(pow(color, vec3f(2.2)), 1);
     }
     return vec4f(color, 1);
 }

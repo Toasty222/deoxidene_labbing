@@ -22,12 +22,13 @@ deoxidene_watch_plugin(deoxidene_host deoxidene_counter "${PROJECT_SOURCE_DIR}/p
 if(DEOXIDENE_ENABLE_WEBGPU)
     find_package(SDL3 3.2 CONFIG REQUIRED GLOBAL)
     include("${PROJECT_SOURCE_DIR}/cmake/wgpu.cmake")
+    include("${PROJECT_SOURCE_DIR}/cmake/imgui.cmake")
     add_library(deoxidene_graphics STATIC graphics.cpp gpu.cpp)
     target_include_directories(deoxidene_graphics PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
     target_compile_definitions(deoxidene_graphics PRIVATE
         DEOX_SHADER="${PROJECT_SOURCE_DIR}/shaders/triangle.wgsl"
         DEOX_COMPUTE_SHADER="${PROJECT_SOURCE_DIR}/shaders/compute.wgsl")
-    target_link_libraries(deoxidene_graphics PUBLIC deoxidene::deoxidene wgpu_native PRIVATE SDL3::SDL3)
+    target_link_libraries(deoxidene_graphics PUBLIC deoxidene::deoxidene wgpu_native PRIVATE SDL3::SDL3 deoxidene_imgui)
     target_link_libraries(deoxidene_runtime PUBLIC deoxidene_graphics)
     target_compile_definitions(deoxidene_runtime PUBLIC DEOX_HAS_WEBGPU)
     deoxidene_copy_graphics_dlls(deoxidene_host)

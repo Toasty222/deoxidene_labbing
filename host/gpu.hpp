@@ -34,10 +34,23 @@ auto event_callback(void* data) -> Info {
             .callback = nullptr, .userdata1 = data, .userdata2 = nullptr};
 }
 
+struct SceneParams {
+    float look = 1.0F;
+    float petals = 9.0F;
+    float twist = 2.4F;
+    float speed = 0.65F;
+    float hue = 0.0F;
+    float orbit_radius = 0.62F;
+    float orbit_speed = 0.45F;
+    float follow = 0.14F;
+};
+
 struct SceneInput {
     float delta{};
     float pointer_x{};
     float pointer_y{};
+    std::uint32_t viewport_width{};  // 0 means full target width.
+    SceneParams params{};
 };
 
 // Both the SDL surface and the offscreen test use this pipeline.
